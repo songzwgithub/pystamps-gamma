@@ -456,3 +456,18 @@ geodetic:
   max_condition: 10000.0
   max_grid_candidates: 100000
   scratch_dir: null
+
+# S02 consumes the S01 arc output, not another input NPZ.
+network_adjustment:
+  method: integer_consensus_gls
+  output: research/geodetic_network.h5
+  reference_height_m: null  # required: known residual height of the spatial reference point
+  reference_epoch: null     # required: zero-based acquisition index
+  min_observations: 8
+  max_condition: 10000.0
+  min_redundancy: 1
+  max_tree_trials: 128
+  min_consensus_gap: 1
+  bridge_policy: reject  # reject | allow; bridge-dependent integers cannot be checked by cycles
+  alpha: 0.01            # diagnostic Bonferroni threshold, not calibrated post-selection MHT
+  scratch_dir: null

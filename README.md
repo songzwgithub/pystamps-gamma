@@ -786,3 +786,7 @@ LOS-velocity coefficients directly from GAMMA geometry and estimates arcs
 using multiple periodogram hypotheses and correlated-noise GLS refinement.
 The output is an arc estimation product, not a displacement solution.
 See [S01 geodetic arc estimation](docs/V2_S01_GEODETIC.md).
+
+## S02: correlated geodetic network estimation
+
+The experimental `geodetic-psi` workflow adds `network.adjust`: spatial integer consensus, exact endpoint geometry, shared-reference GLS and temporal phase inversion. See [S02](docs/V2_S02_NETWORK.md). No APS-corrected displacement yet.

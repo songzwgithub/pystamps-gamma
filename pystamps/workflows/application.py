@@ -31,17 +31,20 @@ CONTROL = 'control.estimate'
 DS = 'ds.link'
 FUSE = 'hybrid.fuse'
 GEODETIC = 'arcs.estimate'
+NETWORK = 'network.adjust'
+from pystamps.workflows.geodetic_network_cli import OPTIONS as NETWORK_OPTIONS, REQUIRED as NETWORK_REQUIRED
 from pystamps.workflows.geodetic_cli import OPTIONS as GEODETIC_OPTIONS, REQUIRED as GEODETIC_REQUIRED
 PROFILES = {'stamps-sbas': STAMPS, 'adaptive-psi': (CONTROL,),
-            'ds-link': (DS,), 'hybrid-psds': (CONTROL, DS, FUSE), 'geodetic-psi': (GEODETIC,)}
-DEPS = {CONTROL: (), DS: (), FUSE: (CONTROL, DS), GEODETIC: ()}
-SECTIONS = {CONTROL:'control', DS:'ds', FUSE:'hybrid', GEODETIC:'geodetic'}
-COMMANDS = {CONTROL:'control-estimate', DS:'ds-link', FUSE:'hybrid-fuse', GEODETIC:'geodetic-arcs'}
-METHODS = {CONTROL:('ols','huber'), DS:('evd_ks',), FUSE:('multi_anchor',), GEODETIC:('periodogram_gls',)}
+            'ds-link': (DS,), 'hybrid-psds': (CONTROL, DS, FUSE), 'geodetic-psi': (GEODETIC, NETWORK)}
+DEPS = {CONTROL: (), DS: (), FUSE: (CONTROL, DS), GEODETIC: (), NETWORK: (GEODETIC,)}
+SECTIONS = {CONTROL:'control', DS:'ds', FUSE:'hybrid', GEODETIC:'geodetic', NETWORK:'network_adjustment'}
+COMMANDS = {CONTROL:'control-estimate', DS:'ds-link', FUSE:'hybrid-fuse', GEODETIC:'geodetic-arcs', NETWORK:'geodetic-network'}
+METHODS = {CONTROL:('ols','huber'), DS:('evd_ks',), FUSE:('multi_anchor',), GEODETIC:('periodogram_gls',), NETWORK:('integer_consensus_gls',)}
 # CLI option names map one-to-one to actual argparse options. The method is
 # handled separately; there are no inert algorithm switches.
 TASK_OPTIONS = {
     GEODETIC: GEODETIC_OPTIONS,
+    NETWORK: NETWORK_OPTIONS,
     CONTROL: ('cell_m','reference_point_id','reference_epoch','min_coherence',
               'neighbors','per_cell','max_arc_m','prior_weight','huber_delta','scratch_dir'),
     DS: ('phase_aligned','max_ks','radius','min_samples','reference_epoch','tile_size','backend'),
@@ -51,6 +54,7 @@ TASK_OPTIONS = {
 }
 REQUIRED = {
     GEODETIC: GEODETIC_REQUIRED,
+    NETWORK: NETWORK_REQUIRED,
     CONTROL: ('cell_m','reference_point_id','reference_epoch','min_coherence'),
     DS: ('phase_aligned','max_ks','reference_epoch'),
     FUSE: ('same_geometry','xy_crs','phase_sign','max_anchor_distance_m','max_control_mismatch_rad',
@@ -59,7 +63,7 @@ REQUIRED = {
 BASE_SECTIONS = {'paths','runtime','ifg_selection','tolerance','tools','gacos',
                  'post_unwrap_deramp','postprocess','reference','compat',
                  'gamma_prepare','stamps_parameters','runtime_tuning','application',
-                 'adaptive_resources','control','ds','hybrid','geodetic'}
+                 'adaptive_resources','control','ds','hybrid','geodetic','network_adjustment'}
 
 
 class UniqueKeyLoader(yaml.SafeLoader):
@@ -118,6 +122,8 @@ def load_project_config(path):
             raise ValueError(f'adaptive_resources.{key} must be a positive integer or null')
     for task,section in SECTIONS.items():
         opts=raw[section]
+        if task==NETWORK and opts.get('input') is not None:
+            raise ValueError('network_adjustment uses geodetic.output; do not specify input')
         if set(opts)-set(TASK_OPTIONS[task])-{'method','input','output'}:
             raise ValueError(f'unknown {section} options: {sorted(set(opts)-set(TASK_OPTIONS[task])-{"method","input","output"})}')
         if opts.get('method') not in METHODS[task]:
@@ -171,12 +177,16 @@ def task_output(raw, task, work):
 
 def task_args(raw,task,base,work,data):
     section=SECTIONS[task]; opts=raw[section]
-    missing=[k for k in ('input','output',*REQUIRED[task]) if opts.get(k) is None]
+    mandatory=('output',*REQUIRED[task]) if task==NETWORK else ('input','output',*REQUIRED[task])
+    missing=[k for k in mandatory if opts.get(k) is None]
     if missing: raise ValueError(f'{section}: configure {missing} before running')
-    input_path=_absolute(opts['input'],base)
+    input_path=task_output(raw,GEODETIC,work) if task==NETWORK else _absolute(opts['input'],base)
     output=task_output(raw,task,work)
     if output==input_path: raise ValueError('task input and output must be distinct')
-    args=[COMMANDS[task],'--gamma-root',str(data),'--input',str(input_path),'--output',str(output)]
+    if task==NETWORK:
+        args=[COMMANDS[task],'--arcs',str(input_path),'--output',str(output)]
+    else:
+        args=[COMMANDS[task],'--gamma-root',str(data),'--input',str(input_path),'--output',str(output)]
     inputs=[input_path]
     if task==CONTROL:
         args.extend(('--parameter-method',opts['method']))
@@ -303,15 +313,18 @@ def _research(raw, tasks, base, work, data, config_path, *, rerun):
         env=os.environ.copy()
         selected=set(tasks)
         required=set(tasks)
-        if FUSE in selected: required.update(DEPS[FUSE])
-        specs={t:task_args(raw,t,base,work,data) for t in (CONTROL,DS,FUSE,GEODETIC) if t in required}
+        pending=list(required)
+        while pending:
+            for dep in DEPS[pending.pop()]:
+                if dep not in required: required.add(dep); pending.append(dep)
+        specs={t:task_args(raw,t,base,work,data) for t in (CONTROL,DS,FUSE,GEODETIC,NETWORK) if t in required}
         outputs=[s[2] for s in specs.values()]
         if len(set(outputs))!=len(outputs): raise ValueError('research output paths must be unique')
-        primary_inputs={s[1][0] for s in specs.values()}
+        primary_inputs={s[1][0] for t,s in specs.items() if t!=NETWORK}
         if set(outputs)&primary_inputs: raise ValueError('research outputs must not overwrite NPZ inputs')
         for t,(argv,inputs,output) in specs.items():
             _validate_research_argv(argv)
-            if not inputs[0].is_file(): raise FileNotFoundError(inputs[0])
+            if t!=NETWORK and not inputs[0].is_file(): raise FileNotFoundError(inputs[0])
         def signature(task):
             argv,inputs,_=specs[task]
             return _sha({'revision':APP_REVISION,'argv':argv,'source':source_sig,'software':software_sig,'inputs':[_stat(p) for p in inputs]})
@@ -400,7 +413,7 @@ def run_application_command(args):
             else:
                 opts=raw[SECTIONS[task]]
                 out['tasks'].append({'task':task,'method':opts['method'],'depends_on':DEPS[task],
-                  'output':str(task_output(raw,task,work)),'missing':[k for k in ('input',*REQUIRED[task]) if opts.get(k) is None or (k in ('phase_aligned','same_geometry','phase_geometry_confirmed') and opts.get(k) is not True)]})
+                  'output':str(task_output(raw,task,work)),'missing':[k for k in (REQUIRED[task] if task==NETWORK else ('input',*REQUIRED[task])) if opts.get(k) is None or (k in ('phase_aligned','same_geometry','phase_geometry_confirmed') and opts.get(k) is not True)]})
         print(json.dumps(out,indent=2)); return 0
     if args.status:
         if profile=='stamps-sbas':
