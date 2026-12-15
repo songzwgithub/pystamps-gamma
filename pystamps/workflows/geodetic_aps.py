@@ -8,6 +8,7 @@ import h5py
 import numpy as np
 from pystamps.corrections.atmosphere.geodetic_aps import APSConfig, deformation_design, temporal_atmosphere_residual, predict_epoch
 from pystamps.runtime.resources import ResourceBudget
+from pystamps.estimation.aps_temporal_cache import APSResidualProjector
 
 
 def correct_geodetic_aps(network_path,output,*,config,budget=None,scratch_dir=None):
@@ -32,7 +33,9 @@ def correct_geodetic_aps(network_path,output,*,config,budget=None,scratch_dir=No
         # Histories are disk-backed. Bound metadata and spatial solve workspace.
         free=budget.work_bytes-512*n-512*t*t-512*(2*config.neighbors)**2
         if free<max(1024**2,128*t): raise MemoryError('APS metadata/workspace exceeds budget')
-        block=max(1,min(512,free//(128*t)))
+        cache_bytes=min(32*1024**2,free//4)
+        projector=APSResidualProjector(dates,ref_epoch,A,config,cache_bytes=cache_bytes)
+        block=max(1,min(512,(free-cache_bytes)//(128*t)))
         with tempfile.TemporaryDirectory(prefix='pystamps-aps-',dir=scratch_dir) as td:
             if shutil.disk_usage(td).free<24*n*t+1024**2: raise OSError('insufficient APS scratch')
             residual=np.memmap(Path(td)/'residual',mode='w+',dtype='f8',shape=(t,n))
@@ -40,7 +43,7 @@ def correct_geodetic_aps(network_path,output,*,config,budget=None,scratch_dir=No
             for a in range(0,n,block):
                 b=min(n,a+block); y=f['acquisition_phase_rad'][a:b]; phase[:,a:b]=y.T
                 for i in range(a,b):
-                    residual[:,i]=temporal_atmosphere_residual(y[i-a],dates,ref_epoch,A,config) if eligible[i] else np.nan
+                    residual[:,i]=projector.apply(y[i-a]) if eligible[i] else np.nan
             if np.any(np.isfinite(phase[:,ref]) & (np.abs(phase[:,ref])>1e-6)): raise ValueError('spatial reference phase must be zero')
             if np.any(np.isfinite(phase[ref_epoch]) & (np.abs(phase[ref_epoch])>1e-6)): raise ValueError('temporal reference phase must be zero')
             phase.flush(); residual.flush()
@@ -73,6 +76,14 @@ def correct_geodetic_aps(network_path,output,*,config,budget=None,scratch_dir=No
                             p,v,c=predict_epoch(xy,np.asarray(residual[j]),eligible,observed,ref,config,workers=budget.cpu_threads,block=block)
                         z=y-p; aps[:,j]=p; var[:,j]=v; cnt[:,j]=c; corr[:,j]=z; los[:,j]=z*factor; valid[:,j]=np.isfinite(z)
                         if j==0 or j+1==t or (j+1)%20==0: print(f'[APS] {j+1}/{t} epochs',flush=True)
+                    # Keep conditional pre-APS and spatial APS uncertainties separate.
+                    o.attrs['uncertainty_interpretation']='pre-APS propagated BLUE noise and conditional APS prediction standard deviations are separate; no total corrected LOS uncertainty claimed'
+                    ast=ds('aps_prediction_std_mm'); pst=ds('height_corrected_los_std_mm')
+                    has_variance='acquisition_phase_variance_rad2' in f
+                    o.attrs['pre_aps_uncertainty_available']=has_variance
+                    for a in range(0,n,block):
+                        b=min(n,a+block); ast[a:b]=np.sqrt(var[a:b])*abs(factor)
+                        if has_variance: pst[a:b]=np.sqrt(f['acquisition_phase_variance_rad2'][a:b])*abs(factor)
                     par=o.create_dataset('deformation_model_parameters_mm',shape=(n,A.shape[1]),dtype='f8',fillvalue=np.nan)
                     rms=o.create_dataset('deformation_residual_rms_mm',shape=(n,),dtype='f8',fillvalue=np.nan)
                     counts=o.create_dataset('deformation_valid_count',shape=(n,),dtype='i4')

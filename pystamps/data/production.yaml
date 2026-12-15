@@ -477,6 +477,11 @@ network_adjustment:
   bridge_policy: reject  # reject | allow; bridge-dependent integers cannot be checked by cycles
   alpha: 0.01            # diagnostic Bonferroni threshold, not calibrated post-selection MHT
   scratch_dir: null
+  # S05 correlated temporal closure tests (no automatic integer modification).
+  temporal_qc: diagnose          # off | diagnose | reject
+  temporal_alpha: 0.01
+  temporal_max_cycles: 2
+  temporal_min_gap: 9.0
 
 # S03: consumes network_adjustment.output; no independent NPZ.
 # Specify calibrated spatial covariance in radians squared for relative APS.
@@ -545,3 +550,8 @@ geodetic_densification:
   max_condition: 10000.0
   max_grid_candidates: 100000
   scratch_dir: null
+  # S05 correlated temporal closure tests (no automatic integer modification).
+  temporal_qc: diagnose          # off | diagnose | reject
+  temporal_alpha: 0.01
+  temporal_max_cycles: 2
+  temporal_min_gap: 9.0

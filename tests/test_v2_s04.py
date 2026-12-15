@@ -120,6 +120,11 @@ def test_real_gamma_support_and_densification(tmp_path):
     densify_geodetic(p,src,aps,support,out,config=cfg,max_anchor_distance_m=3000.,neighbors=5,min_anchors=2,budget=budget)
     with h5py.File(out) as f:
         assert f.attrs['ds_accepted_count']==1 and f['point_status'][n]==0 and f['point_status'][n+1]==2
+        assert f['temporal_qc_status'][n]==0
+        assert np.isfinite(f['height_corrected_los_std_mm'][n]).all()
+        assert f['height_corrected_los_std_mm'][n,ref]==0.
+        assert np.isfinite(f['aps_prediction_std_mm'][n]).all()
+        assert np.isnan(f['height_corrected_los_std_mm'][n+1]).all()
         np.testing.assert_allclose(f['physical_parameters'][n],[h[n]-h[0],vel[n]-vel[0]],atol=3e-5)
         np.testing.assert_allclose(f['aps_corrected_los_mm'][n],(vel[n]-vel[0])*day,atol=3e-5)
         np.testing.assert_allclose(f['deformation_model_parameters_mm'][n,0],vel[n]-vel[0],atol=3e-5)

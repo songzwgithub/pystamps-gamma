@@ -107,14 +107,35 @@ class TemporalProjector:
                 use=ix[(labels[a]==labels[self.reference])&(labels[b]==labels[self.reference])]; keep=nodes[nodes!=self.reference]
                 A=(e[use,1,None]==keep).astype(float)-(e[use,0,None]==keep).astype(float)
                 W=cho_solve(_factor(self.Q[np.ix_(use,use)]),np.eye(len(use)))
-                WA=W@A; P=cho_solve(_factor(A.T@WA),WA.T)
-                value=(use,keep,A,P)
+                WA=W@A; fac=_factor(A.T@WA); P=cho_solve(fac,WA.T)
+                base=np.diag(cho_solve(fac,np.eye(len(keep)))).copy()
+                value=(use,keep,A,P,base)
             self.cache[key]=value
             if len(self.cache)>self.cache_masks: self.cache.popitem(last=False)
         if value is None: return out,residual,0
-        use,keep,A,P=value; p=P@y[use]; out[self.reference]=0; out[keep]=p
+        use,keep,A,P,base=value; p=P@y[use]; out[self.reference]=0; out[keep]=p
         residual[use]=y[use]-A@p
         return out,residual,len(use)-len(keep)
+
+
+    def conditional_variance(self,y,height,velocity,parameter_covariance,*,spatial_reference=False):
+        """Use the same reference-connected GLS projection and fixed-integer BLUE covariance."""
+        from pystamps.estimation.phase_uncertainty import propagated_phase_diagonal
+        y=np.asarray(y,dtype=float); h=np.asarray(height,dtype=float); v=np.asarray(velocity,dtype=float)
+        if y.shape!=(len(self.e),) or h.shape!=y.shape or v.shape!=y.shape:
+            raise ValueError('invalid phase uncertainty axes')
+        key=np.flatnonzero(np.isfinite(y)).tobytes()
+        if key not in self.cache: self.solve(y)
+        value=self.cache[key]
+        out=np.full(self.n_epochs,np.nan)
+        if value is None: return out
+        use,keep,A,P,base=value
+        if spatial_reference:
+            out[keep]=0.
+        else:
+            out[keep]=propagated_phase_diagonal(P,base,h[use],v[use],parameter_covariance)
+        out[self.reference]=0.
+        return out
 
 
 def temporal_gls(y,pairs,Q,*,n_epochs,reference):

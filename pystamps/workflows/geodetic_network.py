@@ -9,11 +9,13 @@ import numpy as np
 from pystamps.network.integer_sync import synchronize_integers, MISSING, CYCLE
 from pystamps.estimation.correlated_network import joint_physical_gls, TemporalProjector
 from pystamps.runtime.resources import ResourceBudget
+from pystamps.estimation.temporal_hypothesis import TemporalHypothesisTest
 
 
 def adjust_geodetic_network(arcs_path, output, *, reference_height_m, reference_epoch,
         min_observations=8, max_condition=1e4, min_redundancy=1, max_tree_trials=128,
-        min_consensus_gap=1, allow_bridge_nodes=False, alpha=0.01, budget=None, scratch_dir=None):
+        min_consensus_gap=1, allow_bridge_nodes=False, alpha=0.01, budget=None, scratch_dir=None,
+        temporal_qc="diagnose", temporal_alpha=.01, temporal_max_cycles=2, temporal_min_gap=9.):
     """Use S01's locally accepted arcs only. Source phase remains APS/orbit contaminated.
 
     All formal parameter uncertainties are conditional on fixed integers,
@@ -26,6 +28,8 @@ def adjust_geodetic_network(arcs_path, output, *, reference_height_m, reference_
         raise ValueError('explicit finite reference height, alpha in (0,1), and bridge switch required')
     if min_observations<3 or not np.isfinite(max_condition) or max_condition<=1 or min_redundancy<1 or max_tree_trials<1 or min_consensus_gap<1:
         raise ValueError('invalid network controls')
+    if temporal_qc not in ('off','diagnose','reject') or not 0<temporal_alpha<1 or type(temporal_max_cycles) is not int or not 1<=temporal_max_cycles<=16 or not np.isfinite(temporal_min_gap) or temporal_min_gap<0:
+        raise ValueError('invalid temporal hypothesis settings')
     src=Path(arcs_path).expanduser().resolve(); out=Path(output).expanduser().resolve()
     if out.exists(): raise FileExistsError(out)
     if not out.parent.is_dir(): raise FileNotFoundError(out.parent)
@@ -91,6 +95,20 @@ def adjust_geodetic_network(arcs_path, output, *, reference_height_m, reference_
                 rel[valid,j]=y[valid]-y[ref]+CYCLE*s.integers[valid]
                 rel[ref,j]=0
             rel.flush(); bridge.flush()
+            # Test temporal closure after projecting out exact height geometry and
+            # arbitrary acquisition deformation. Never silently change integer lifts.
+            qc_status=np.full(n,255,'u1'); qc_dof=np.zeros(n,'i4'); qc_ifg=np.full(n,-1,'i4'); qc_cycles=np.zeros(n,'i4')
+            qc_values=np.full((n,5),np.nan)
+            if temporal_qc!='off':
+                tester=TemporalHypothesisTest(pairs,2*Q,n_epochs=ne,alpha=temporal_alpha,max_cycles=temporal_max_cycles,min_gap=temporal_min_gap,cache_bytes=min(free//4,64*1024**2))
+                for i in range(n):
+                    if i==ref: continue
+                    q=tester.test(rel[i],h[i],h[ref],reference_height_m)
+                    qc_status[i]=q.status; qc_dof[i]=q.dof; qc_ifg[i]=q.candidate_ifg; qc_cycles[i]=q.candidate_cycles
+                    qc_values[i]=[q.objective,q.p_value,q.improvement,q.gap,q.alternative_p]
+                    if temporal_qc=='reject' and q.status!=0: rel[i]=np.nan
+                del tester
+                rel.flush()
             fit=joint_physical_gls(rel,h,vcoef,Q,reference=ref,reference_height_m=reference_height_m,
                       min_observations=min_observations,max_condition=max_condition)
             # Conservative Bonferroni screening on marginal residuals; do not
@@ -123,12 +141,19 @@ def adjust_geodetic_network(arcs_path, output, *, reference_height_m, reference_
                         'node_model_flag':flag,'reference_noise_estimate_rad':fit.reference_noise,
                         'ifg_integer_status':status,'ifg_spatial_redundancy':redundancy,'ifg_arc_disagreements':conflicts,'ifg_tree_trials':trials,
                         'arc_test_count':tested,'arc_inconsistent_count':bad,'arc_support_count':support_count,'arc_locally_accepted':local}.items(): o.create_dataset(key,data=value)
+                    o.attrs.update(temporal_qc=temporal_qc,temporal_alpha=temporal_alpha,temporal_max_cycles=temporal_max_cycles,temporal_min_gap=temporal_min_gap,
+                        temporal_qc_codes='0: null passes; 1: unique tested single-IFG alternative; 2: failed or ambiguous; 3: no redundant residual space; 255: not tested',
+                        temporal_qc_interpretation='diagnostic conditional on S01/S02 selection and assumed covariance; candidate additive cycles are never applied; reject mode excludes entire failed node history',
+                        acquisition_variance_interpretation='conditional pre-APS marginal variance; includes BLUE height subtraction cross covariance; excludes geometry, orbit, APS and integer-selection uncertainty')
+                    for key,value in {'temporal_qc_status':qc_status,'temporal_qc_dof':qc_dof,'temporal_qc_candidate_ifg':qc_ifg,'temporal_qc_candidate_cycles':qc_cycles,
+                        'temporal_qc_objective':qc_values[:,0],'temporal_qc_p_diagnostic':qc_values[:,1],'temporal_qc_improvement':qc_values[:,2],'temporal_qc_candidate_gap':qc_values[:,3],'temporal_qc_alternative_p_diagnostic':qc_values[:,4]}.items(): o.create_dataset(key,data=value)
                     shape=(n,t); chunks=(min(n,256),t)
                     hd=o.create_dataset('height_coefficient_rad_per_m',shape=shape,dtype='f8',chunks=chunks)
                     rd=o.create_dataset('relative_ifg_phase_rad',shape=shape,dtype='f8',chunks=chunks,fillvalue=np.nan)
                     bd=o.create_dataset('bridge_node_observation',shape=shape,dtype='u1',chunks=chunks)
                     corrected=o.create_dataset('height_corrected_ifg_phase_rad',shape=shape,dtype='f8',chunks=chunks,fillvalue=np.nan)
                     ts=o.create_dataset('acquisition_phase_rad',shape=(n,ne),dtype='f8',chunks=(min(n,256),ne),fillvalue=np.nan)
+                    pv=o.create_dataset('acquisition_phase_variance_rad2',shape=(n,ne),dtype='f8',chunks=(min(n,256),ne),fillvalue=np.nan)
                     tr=o.create_dataset('temporal_ifg_residual_rad',shape=shape,dtype='f8',chunks=chunks,fillvalue=np.nan)
                     tdof=o.create_dataset('temporal_redundancy',shape=(n,),dtype='i4')
                     hr=np.asarray(h[ref]); temporal=TemporalProjector(pairs,2*Q,n_epochs=ne,reference=reference_epoch)
@@ -140,6 +165,7 @@ def adjust_geodetic_network(arcs_path, output, *, reference_height_m, reference_
                             corrected[i]=y
                             x,r,d=temporal.solve(y)
                             ts[i]=x; tr[i]=r; tdof[i]=d
+                            pv[i]=temporal.conditional_variance(y,h[i],vcoef,fit.covariance[i],spatial_reference=i==ref)
                     o.attrs['accepted_ifg_count']=int(np.sum(status==0)); o.attrs['estimable_point_count']=int(np.sum((flag!=2)&(flag!=3)))
                 os.link(tmp,out)
             finally: tmp.unlink(missing_ok=True)

@@ -14,6 +14,8 @@ from pystamps.corrections.atmosphere.geodetic_aps import APSConfig, deformation_
 from pystamps.io.gamma.geodetic_geometry import GammaArcGeometry
 from pystamps.runtime.resources import ResourceBudget
 from pystamps.io.gamma.source_identity import gamma_metadata_signature
+from pystamps.estimation.aps_temporal_cache import APSResidualProjector
+from pystamps.estimation.temporal_hypothesis import TemporalHypothesisTest
 
 
 def predict_new_targets(anchor_xy,residual,eligible,target_xy,observed,ref_xy,cfg,*,workers=1,block=512):
@@ -47,10 +49,11 @@ def checked_temporal_solution(projector, y, *, min_redundancy, max_rms_rad):
 def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
                       max_anchor_distance_m,neighbors=6,min_anchors=2,min_consensus_fraction=0.75,
                       min_temporal_redundancy=1,max_temporal_rms_rad=.6,max_fit_rms_rad=2.,anchor_policy='unflagged',
-                      budget=None,scratch_dir=None):
+                      budget=None,scratch_dir=None,temporal_qc="diagnose",temporal_alpha=.01,temporal_max_cycles=2,temporal_min_gap=9.):
     budget=budget or ResourceBudget.detect(work_bytes=1024**3)
     if not np.isfinite(max_anchor_distance_m) or max_anchor_distance_m<=0 or not 2<=min_anchors<=neighbors<=64 or not 0<min_consensus_fraction<=1 or min_temporal_redundancy<1 or not np.isfinite(max_temporal_rms_rad) or max_temporal_rms_rad<=0 or not np.isfinite(max_fit_rms_rad) or max_fit_rms_rad<=0 or anchor_policy not in ('unflagged','all_estimable'):
         raise ValueError('invalid densification controls')
+    if temporal_qc not in ('off','diagnose','reject') or not 0<temporal_alpha<1 or type(temporal_max_cycles) is not int or not 1<=temporal_max_cycles<=16 or not np.isfinite(temporal_min_gap) or temporal_min_gap<0: raise ValueError('invalid temporal hypothesis settings')
     out=Path(output).resolve(); src=Path(network_path).resolve(); ap=Path(aps_path).resolve(); sp=Path(support_path).resolve()
     if out.exists(): raise FileExistsError(out)
     if not out.parent.is_dir(): raise FileNotFoundError(out.parent)
@@ -98,11 +101,12 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
         if not np.isclose(geometry.radar.wavelength,c.attrs['wavelength_m'],rtol=1e-10,atol=0) or not np.allclose(geometry.velocity_rad_per_mm_yr,c['velocity_coefficient_rad_per_mm_yr'][:],rtol=1e-10,atol=1e-12): raise ValueError('physical geometry/velocity coefficients differ')
         Q=2*c['point_ifg_covariance_rad2'][:]; vcoef=geometry.velocity_rad_per_mm_yr; href=c['height_coefficient_rad_per_m'][ref];
         white=MaskWhitening(Q,max_bytes=max(8*t*t+256,32*1024**2)); temporal=TemporalProjector(pairs,Q,n_epochs=ne,reference=ref_epoch)
+        tester=TemporalHypothesisTest(pairs,Q,n_epochs=ne,alpha=temporal_alpha,max_cycles=temporal_max_cycles,min_gap=temporal_min_gap,cache_bytes=min(free//8,32*1024**2)) if temporal_qc!='off' else None
         eligible=(flag==0) if anchor_policy=='unflagged' else np.isin(flag,[0,1])
         eligible &= np.isfinite(ppar).all(axis=1)&(np.abs(ppar[:,0]+rh)<=config.max_abs_node_height_m); eligible[ref]=False
         anchor_ids=np.flatnonzero(eligible)
         if len(anchor_ids)<min_anchors: raise ValueError('too few eligible nonreference PS anchors')
-        tree=cKDTree(pxy[anchor_ids]); k=min(neighbors,len(anchor_ids)); block=max(1,min(256,free//max(1,256*(t+ne)+128*k)))
+        tree=cKDTree(pxy[anchor_ids]); k=min(neighbors,len(anchor_ids)); block=max(1,min(256,(free*3//4)//max(1,256*(t+ne)+128*k)))
         apscfg=APSConfig(**{f.name:a.attrs[f.name] for f in fields(APSConfig)})
         A,names=deformation_design(dates,ref_epoch,apscfg.deformation_model)
         if not np.array_equal(a['model_names'][:],np.asarray(names,dtype='S40')) or not np.allclose(a['model_design'][:],A): raise ValueError('APS model design differs')
@@ -120,6 +124,7 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
         with tempfile.TemporaryDirectory(prefix='pystamps-densify-',dir=scratch_dir) as td:
             if shutil.disk_usage(td).free<8*nr*(2*t+ne)+1024**2: raise OSError('insufficient densification scratch')
             rel=np.memmap(Path(td)/'relative',mode='w+',dtype='f8',shape=(nr,t)); hc=np.memmap(Path(td)/'height',mode='w+',dtype='f8',shape=(nr,t)); res=np.memmap(Path(td)/'aps_residual',mode='w+',dtype='f8',shape=(ne,nr)); res[:]=np.nan
+            projector=APSResidualProjector(dates,ref_epoch,A,apscfg,cache_bytes=min(32*1024**2,free//8))
             for b0 in range(0,nr,block):
                 b1=min(nr,b0+block); rel[b0:b1]=c['relative_ifg_phase_rad'][b0:b1]; hc[b0:b1]=c['height_coefficient_rad_per_m'][b0:b1]
                 y=c['acquisition_phase_rad'][b0:b1]
@@ -127,7 +132,7 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
                 present=np.isfinite(reconstructed)
                 if np.any(~np.isfinite(y[present])) or not np.allclose(y[present],reconstructed[present],rtol=1e-10,atol=1e-8): raise ValueError('APS corrected phase does not correspond to current S02 input')
                 for i in range(b0,b1):
-                    if apseligible[i]: res[:,i]=temporal_atmosphere_residual(y[i-b0],dates,ref_epoch,A,apscfg)
+                    if apseligible[i]: res[:,i]=projector.apply(y[i-b0])
             rel.flush(); hc.flush(); res.flush()
             fd,name=tempfile.mkstemp(prefix=out.name+'.',suffix='.tmp',dir=out.parent); os.close(fd); tmp=Path(name)
             try:
@@ -146,12 +151,22 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
                     def ds(key,shape,dtype='f8',fill=np.nan): return f.create_dataset(key,shape=shape,dtype=dtype,chunks=(min(total,128),*tuple(min(x,32) for x in shape[1:])),fillvalue=fill)
                     stat=ds('point_status',(total,),'u1',255); pars=ds('physical_parameters',(total,2)); cov=ds('physical_parameter_covariance',(total,2,2))
                     phase=ds('height_corrected_acquisition_phase_rad',(total,ne)); aps=ds('aps_rad',(total,ne)); var=ds('aps_prediction_variance_rad2',(total,ne)); los=ds('aps_corrected_los_mm',(total,ne)); final=ds('deformation_model_parameters_mm',(total,A.shape[1])); rms=ds('deformation_residual_rms_mm',(total,)); cnt=ds('aps_anchor_count',(total,ne),'i4',0)
+                    pst=ds('height_corrected_los_std_mm',(total,ne)); ast=ds('aps_prediction_std_mm',(total,ne))
+                    f.attrs['uncertainty_interpretation']='conditional pre-APS BLUE measurement standard deviation and separate conditional APS prediction standard deviation; cross covariance not modeled; not total corrected LOS uncertainty'
                     ac=ds('integer_anchor_count',(total,),'i4',0); nc=ds('consensus_ifg_count',(total,),'i4',0); fc=ds('conflicting_ifg_count',(total,),'i4',0); tdof=ds('temporal_redundancy',(total,),'i4',0); fitr=ds('physical_residual_rms_rad',(total,))
+                    f.attrs.update(temporal_qc=temporal_qc,temporal_alpha=temporal_alpha,temporal_max_cycles=temporal_max_cycles,temporal_min_gap=temporal_min_gap,
+                        temporal_qc_interpretation='conditional closure diagnostics; proposed integer changes not applied; reject mode excludes nonpassing DS targets',temporal_qc_codes='0: null passes; 1: unique tested single-IFG alternative; 2: failed or ambiguous; 3: no redundancy; 255: not tested')
+                    qs=ds('temporal_qc_status',(total,),'u1',255); qd=ds('temporal_qc_dof',(total,),'i4',0); qi=ds('temporal_qc_candidate_ifg',(total,),'i4',-1); qk=ds('temporal_qc_candidate_cycles',(total,),'i4',0)
+                    qp=ds('temporal_qc_p_diagnostic',(total,)); qg=ds('temporal_qc_candidate_gap',(total,))
                     ri=ds('relative_ifg_phase_rad',(total,t)); hi=ds('height_corrected_ifg_phase_rad',(total,t)); tr=ds('temporal_ifg_residual_rad',(total,t)); trms=ds('temporal_residual_rms_rad',(total,))
                     factor=float(c.attrs['los_phase_sign'])*float(c.attrs['wavelength_m'])*1000/(4*np.pi)
                     for b0 in range(0,nr,block):
                         b1=min(nr,b0+block); sl=slice(b0,b1); pp=a['deformation_model_parameters_mm'][sl];
                         ok=np.isfinite(pp).all(axis=1); stat[sl]=np.where(ok,0,9); pars[sl]=ppar[sl]; cov[sl]=c['node_parameter_covariance'][sl]; phase[sl]=c['acquisition_phase_rad'][sl]; aps[sl]=a['aps_rad'][sl]; var[sl]=a['aps_prediction_variance_rad2'][sl]; los[sl]=a['aps_corrected_los_mm'][sl]; final[sl]=pp; rms[sl]=a['deformation_residual_rms_mm'][sl]; cnt[sl]=a['aps_anchor_count'][sl]; ri[sl]=rel[sl]; hi[sl]=c['height_corrected_ifg_phase_rad'][sl]; tdof[sl]=c['temporal_redundancy'][sl]
+                        for key,ds_qc in [('temporal_qc_status',qs),('temporal_qc_dof',qd),('temporal_qc_candidate_ifg',qi),('temporal_qc_candidate_cycles',qk),('temporal_qc_p_diagnostic',qp),('temporal_qc_candidate_gap',qg)]:
+                            if key in c: ds_qc[sl]=c[key][sl]
+                        if 'height_corrected_los_std_mm' in a: pst[sl]=a['height_corrected_los_std_mm'][sl]
+                        ast[sl]=np.sqrt(var[sl])*abs(factor)
                         if 'temporal_ifg_residual_rad' in c:
                             r=c['temporal_ifg_residual_rad'][sl]; tr[sl]=r; count=np.isfinite(r).sum(axis=1); trms[sl]=np.sqrt(np.divide(np.nansum(r*r,axis=1),count,out=np.full(len(r),np.nan),where=count>0))
                     from pystamps.prep.gamma_geometry import calculate_candidate_geometry
@@ -168,8 +183,13 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
                             result=fit_target(raw[j],linked[j],matched[j],reference_raw,H[j],href,rel[anchor],hc[anchor],ppar[anchor,0]+rh,vcoef,white,config,reference_height_m=rh,min_anchors=min_anchors,min_consensus_fraction=min_consensus_fraction,max_mismatch_rad=float(d.attrs['max_mismatch_rad']),max_fit_rms_rad=max_fit_rms_rad,work_bytes=fit_bytes)
                             ac[p]=result.anchor_count; nc[p]=result.consensus_count; fc[p]=result.conflict_count
                             if result.status: stat[p]=result.status+2; continue
+                            if tester is not None:
+                                q=tester.test(result.relative_ifg,H[j],href,rh)
+                                qs[p]=q.status; qd[p]=q.dof; qi[p]=q.candidate_ifg; qk[p]=q.candidate_cycles; qp[p]=q.p_value; qg[p]=q.gap
+                                if temporal_qc=='reject' and q.status!=0: stat[p]=7; continue
                             z,r,degree,rr,ok=checked_temporal_solution(temporal,result.height_corrected_ifg,min_redundancy=min_temporal_redundancy,max_rms_rad=max_temporal_rms_rad); tdof[p]=degree; tr[p]=r; trms[p]=rr
                             if not ok: stat[p]=7; continue
+                            pst[p]=np.sqrt(temporal.conditional_variance(result.height_corrected_ifg,H[j],vcoef,result.covariance))*abs(factor)
                             stat[p]=8; pars[p]=result.parameters; cov[p]=result.covariance; fitr[p]=result.residual_rms_rad; ri[p]=result.relative_ifg; hi[p]=result.height_corrected_ifg; phase[p]=z
                         if b0==0 or b1==n or (b0//block)%20==0: print(f'[DENSIFY] {b1}/{n} DS targets',flush=True)
                     # No target contributes to its own APS or to other DS targets.
@@ -178,7 +198,7 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
                         if not np.isfinite(c['acquisition_phase_rad'][ref,j]): p=np.full(n,np.nan); v=p.copy(); count=np.zeros(n,'i4')
                         elif j==ref_epoch: p=np.where(observed,0.,np.nan); v=p.copy(); count=np.zeros(n,'i4')
                         else: p,v,count=predict_new_targets(pxy,np.asarray(res[j]),apseligible,xy,observed,pxy[ref],apscfg,workers=budget.cpu_threads,block=block)
-                        aps[nr:,j]=p; var[nr:,j]=v; cnt[nr:,j]=count; los[nr:,j]=(z-p)*factor
+                        aps[nr:,j]=p; var[nr:,j]=v; cnt[nr:,j]=count; los[nr:,j]=(z-p)*factor; ast[nr:,j]=np.sqrt(v)*abs(factor)
                     accepted=0
                     for b0 in range(0,n,block):
                         b1=min(n,b0+block); y=los[nr+b0:nr+b1]; codes=stat[nr+b0:nr+b1]
