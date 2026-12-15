@@ -14,6 +14,8 @@ def register_adaptive_commands(subparsers):
     register_geodetic_commands(subparsers)
     from pystamps.workflows.geodetic_network_cli import register_network_commands
     register_network_commands(subparsers)
+    from pystamps.workflows.geodetic_aps_cli import register_aps_commands
+    register_aps_commands(subparsers)
     p = subparsers.add_parser('control-estimate', help='Experimental GAMMA control-network estimation')
     p.add_argument('--gamma-root', required=True)
     p.add_argument('--input', required=True, help='NPZ: rows, cols, xy_m, quality, dates, ifg_pairs, design, candidates')
@@ -42,6 +44,8 @@ def register_adaptive_commands(subparsers):
     p.add_argument('--reference-epoch', type=int, required=True)
     p.add_argument('--tile-size', type=int, default=128)
     p.add_argument('--backend', choices=('auto','python','native'), default='auto')
+    p.add_argument('--estimator',choices=('evd','emi'),default='evd')
+    p.add_argument('--emi-regularization',type=float,default=0.1)
     for key in ('control-estimate','ds-link'):
         q = subparsers.choices[key]
         q.add_argument('--cpu-threads', type=int, default=None)
@@ -95,6 +99,9 @@ def _write_control(output, project, result, input_data):
 
 
 def run_adaptive_command(args):
+    if args.command=='geodetic-aps':
+        from pystamps.workflows.geodetic_aps_cli import run_aps_command
+        return run_aps_command(args)
     if args.command=='geodetic-network':
         from pystamps.workflows.geodetic_network_cli import run_network_command
         return run_network_command(args)
@@ -111,7 +118,8 @@ def run_adaptive_command(args):
             output=link_gamma_targets(project,inp['rows'],inp['cols'],args.output,
                 phase_aligned=args.phase_aligned,max_ks=args.max_ks,radius=args.radius,
                 min_samples=args.min_samples,reference=args.reference_epoch,tile_size=args.tile_size,
-                backend=args.backend,budget=budget,amplitude_scale=inp['amplitude_scale'] if 'amplitude_scale' in inp else None)
+                backend=args.backend,budget=budget,amplitude_scale=inp['amplitude_scale'] if 'amplitude_scale' in inp else None,
+                estimator=getattr(args,'estimator','evd'),emi_regularization=getattr(args,'emi_regularization',0.1))
         else:
             from pystamps.workflows.control_parameters import estimate_gamma_control_parameters
             pairs=inp['ifg_pairs']

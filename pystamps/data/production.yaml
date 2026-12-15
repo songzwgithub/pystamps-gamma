@@ -391,7 +391,7 @@ control:
   scratch_dir: null
 
 ds:
-  method: evd_ks                   # implemented: KS selection + EVD only
+  method: evd_ks                   # evd_ks | emi_ks
   input: null                      # NPZ: rows, cols, dates; optional amplitude_scale
   output: research/ds_linked.h5
   phase_aligned: false             # explicitly confirm calibrated, phase-aligned RSLCs
@@ -401,6 +401,7 @@ ds:
   reference_epoch: null
   tile_size: 128
   backend: auto                    # auto | python | native (KS kernel)
+  emi_regularization: 0.1          # [0,1); used only by EMI
 
 hybrid:
   method: multi_anchor             # implemented: multi-control anchor method
@@ -440,6 +441,11 @@ geodetic:
   neighbors: 6
   per_cell: 4
   min_quality: 0.0
+  quality_method: external         # external | segmented_amplitude (calibrated NPZ amplitude)
+  amplitude_window_epochs: 8
+  amplitude_log_shift: 0.5
+  amplitude_outlier_sigma: 6.0
+  amplitude_min_segment: 8
   epoch_sigma_rad: null
   ifg_sigma_rad: null
   height_bound_m: null
@@ -470,4 +476,22 @@ network_adjustment:
   min_consensus_gap: 1
   bridge_policy: reject  # reject | allow; bridge-dependent integers cannot be checked by cycles
   alpha: 0.01            # diagnostic Bonferroni threshold, not calibrated post-selection MHT
+  scratch_dir: null
+
+# S03: consumes network_adjustment.output; no independent NPZ.
+# Specify calibrated spatial covariance in radians squared for relative APS.
+geodetic_aps:
+  method: local_differential_kriging
+  output: research/geodetic_aps.h5
+  range_m: null                   # exponential covariance range
+  sill_rad2: null
+  nugget_rad2: null               # positive observation noise variance
+  max_distance_m: null
+  neighbors: 24
+  min_neighbors: 4
+  smooth_days: 180.0              # Gaussian sigma for slow residual on actual dates
+  temporal_min_samples: 4
+  deformation_model: linear_annual # linear | linear_annual | quadratic_annual
+  min_observations: 12
+  anchor_policy: all_estimable    # all_estimable | unflagged
   scratch_dir: null

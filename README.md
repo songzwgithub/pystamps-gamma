@@ -790,3 +790,7 @@ See [S01 geodetic arc estimation](docs/V2_S01_GEODETIC.md).
 ## S02: correlated geodetic network estimation
 
 The experimental `geodetic-psi` workflow adds `network.adjust`: spatial integer consensus, exact endpoint geometry, shared-reference GLS and temporal phase inversion. See [S02](docs/V2_S02_NETWORK.md). No APS-corrected displacement yet.
+
+## S03: geodetic APS and phase linking
+
+The research `geodetic-psi` profile adds `corrections.aps`. Optional segmented amplitude quality and regularized EMI are configurable. See [S03](docs/V2_S03_APS_EMI.md) for phase datum, uncertainty and input requirements.

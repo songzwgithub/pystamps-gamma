@@ -23,7 +23,8 @@ def estimate_gamma_geodetic_arcs(project, rows, cols, xy_m, quality, output, *,
          config: ArcFitConfig, cell_m, reference_point_id, max_arc_m,
          topo_sign, los_sign, phase_geometry_confirmed, epoch_sigma_rad, ifg_sigma_rad,
          xy_crs, geometry_epoch=0, range_looks=None, azimuth_looks=None,
-         neighbors=6, per_cell=4, min_quality=0., budget=None, scratch_dir=None):
+         neighbors=6, per_cell=4, min_quality=0., budget=None, scratch_dir=None,
+         epoch_valid=None, amplitude_break_count=None, quality_source="external"):
     budget=budget or ResourceBudget.detect(work_bytes=1024**3)
     rows=np.asarray(rows); cols=np.asarray(cols); xy=np.asarray(xy_m,dtype=float); quality=np.asarray(quality,dtype=float)
     n=len(xy)
@@ -39,6 +40,10 @@ def estimate_gamma_geodetic_arcs(project, rows, cols, xy_m, quality, output, *,
     scratch=Path(scratch_dir).expanduser().resolve() if scratch_dir else None
     if scratch is not None and not scratch.is_dir(): raise FileNotFoundError(scratch)
     dates=project.network.acquisitions.dates; pairs=project.network.pairs; t=len(pairs)
+    if epoch_valid is not None:
+        epoch_valid=np.asarray(epoch_valid)
+        if epoch_valid.shape!=(n,len(dates)) or epoch_valid.dtype.kind!='b': raise ValueError('amplitude validity must align to point/epoch axes')
+    if amplitude_break_count is not None and np.shape(amplitude_break_count)!=(n,): raise ValueError('amplitude break counts must align to points')
     if t<config.min_observations: raise ValueError('project has fewer IFGs than required observations per arc')
     # Build sparse graph once; S02 owns rejection/reconnection and final datum.
     net=build_control_network(xy,quality,cell_m=cell_m,per_cell=per_cell,min_quality=min_quality,
@@ -53,7 +58,7 @@ def estimate_gamma_geodetic_arcs(project, rows, cols, xy_m, quality, output, *,
         phase_geometry_confirmed=phase_geometry_confirmed)
     nh,nv=config.grid_sizes()
     # Reserve geometry, covariance, mask cache and estimated grid/GLS scratch.
-    reserve=192*n+256*nr+96*m+80*t*t+256*t
+    reserve=192*n+256*nr+96*m+80*t*t+256*t+(epoch_valid.nbytes if epoch_valid is not None else 0)
     fit_bytes=128*(nh*t+t*nv+nh*nv)+64*t*t
     cache_bytes=max(8*t*t,min(32*1024**2,budget.work_bytes//8))
     free=budget.work_bytes-reserve-fit_bytes-cache_bytes
@@ -75,6 +80,9 @@ def estimate_gamma_geodetic_arcs(project, rows, cols, xy_m, quality, output, *,
                     if reader.shape!=geometry.grid.ifg_shape or np.dtype(reader.dtype).kind!='c': raise ValueError('unexpected GAMMA DIFF geometry or dtype')
                     z=reader.sample(rr,cc); amp=np.abs(z)
                     ok=np.isfinite(z)&np.isfinite(amp)&(amp>0)
+                    if epoch_valid is not None:
+                        i0,i1=pairs[j]; ordered_ids=ids[order]
+                        ok &= epoch_valid[ordered_ids,i0]&epoch_valid[ordered_ids,i1]
                     p=np.full(nr,np.nan,dtype=np.float32); p[ok]=np.angle(z[ok])
                     node[order,j]=p; hc[:,j]=geometry.height_column(j)
                 node.flush(); hc.flush()
@@ -101,6 +109,9 @@ def estimate_gamma_geodetic_arcs(project, rows, cols, xy_m, quality, output, *,
                         'look_angle_rad':geometry.points.look_angle,'edges':net.edges,'component_labels':net.component_labels,
                         'velocity_coefficient_rad_per_mm_yr':geometry.velocity_rad_per_mm_yr,
                         'point_ifg_covariance_rad2':Q,'epoch_sigma_rad':se,'ifg_sigma_rad':si}.items(): f.create_dataset(key,data=value)
+                    f.attrs['quality_source']=quality_source
+                    if amplitude_break_count is not None: f.create_dataset('amplitude_break_count',data=np.asarray(amplitude_break_count)[ids])
+                    if epoch_valid is not None: f.create_dataset('amplitude_epoch_valid',data=epoch_valid[ids],chunks=(min(nr,256),len(dates)))
                     bn=min(nr,256)
                     hp=f.create_dataset('height_coefficient_rad_per_m',shape=(nr,t),dtype='float64',chunks=(bn,t))
                     npd=f.create_dataset('node_wrapped_phase_rad',shape=(nr,t),dtype='float32',chunks=(bn,t))

@@ -91,7 +91,7 @@ def test_h5_network_exact_endpoint_recovery(tmp_path):
 
 def test_managed_network_args(tmp_path):
     from pystamps.workflows.application import task_args,select_steps,DEPS,NETWORK,GEODETIC,_validate_research_argv
-    assert select_steps('geodetic-psi')==(GEODETIC,NETWORK)
+    assert select_steps('geodetic-psi')==(GEODETIC,NETWORK,'corrections.aps')
     assert select_steps('geodetic-psi',dostep=NETWORK)==(NETWORK,) and DEPS[NETWORK]==(GEODETIC,)
     raw={'geodetic':{'output':'arcs.h5'},'network_adjustment':{'output':'network.h5','method':'integer_consensus_gls','reference_height_m':0.,'reference_epoch':0},'adaptive_resources':{'work_mib':128}}
     argv,inputs,out=task_args(raw,NETWORK,tmp_path,tmp_path,tmp_path/'gamma')

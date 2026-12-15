@@ -150,7 +150,7 @@ geodetic:
   velocity_step_mm_yr: 2
   max_abs_node_height_m: 10
 ''')
-    raw=load_project_config(path); assert select_steps('geodetic-psi')==(GEODETIC,'network.adjust')
+    raw=load_project_config(path); assert select_steps('geodetic-psi')==(GEODETIC,'network.adjust','corrections.aps')
     base,work,data=project_locations(raw,path); argv,inputs,out=task_args(raw,GEODETIC,base,work,data)
     assert argv[0]=='geodetic-arcs' and '--phase-geometry-confirmed' in argv and '--height-bound-m' in argv
     assert out==work/'research/geodetic_arcs.h5'
