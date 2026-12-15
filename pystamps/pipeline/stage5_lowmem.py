@@ -101,13 +101,10 @@ def stage5_merge_lowmem(dataset_root: str | Path) -> str:
     parms_file = p._resolve_file(root, "parms.mat")
     parms_raw = read_mat(parms_file) if parms_file is not None else {}
 
-    sb_raw = np.asarray(parms_raw.get("small_baseline_flag", "n"))
-    if sb_raw.dtype.kind in {"U", "S"}:
-        small_baseline = "".join(sb_raw.astype(str).reshape(-1).tolist()).strip().lower()
-    elif sb_raw.size:
-        small_baseline = str(sb_raw.reshape(-1)[0]).strip().lower()
-    else:
-        small_baseline = "n"
+    small_baseline = p._mat_text(
+        parms_raw.get("small_baseline_flag", "n"),
+        "n",
+    ).lower()
 
     if small_baseline != "y":
         raise p.PortedStageError(

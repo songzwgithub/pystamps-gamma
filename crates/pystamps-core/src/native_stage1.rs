@@ -992,8 +992,8 @@ mod tests {
         create_raw_fixture(&rust_root);
 
         let script = "import sys; from pathlib import Path; from pystamps.pipeline.ported import stage1_load_initial; stage1_load_initial(Path(sys.argv[1]))";
-        let output = Command::new("uv")
-            .args(["run", "python", "-c", script])
+        let output = Command::new(std::env::var_os("PYSTAMPS_TEST_PYTHON").unwrap_or_else(|| "python".into()))
+            .args(["-c", script])
             .arg(python_root.join("PATCH_1"))
             .output()
             .unwrap();
@@ -1050,6 +1050,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires external StaMPS golden dataset; run explicitly"]
     fn validation_stage1_ps1_ij_matches_golden_for_representative_patches() {
         let golden_root = workspace_validation_root();
         assert!(
@@ -1069,6 +1070,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires external StaMPS golden dataset; run explicitly"]
     fn validation_stage1_ij_parity_rejects_zero_based_shifts() {
         let golden_root = workspace_validation_root();
         let script = r#"
@@ -1097,8 +1099,8 @@ column_shifted = ij.copy()
 column_shifted[:, 1] -= 1
 expect_ij_mismatch("zero-based coordinate columns", column_shifted)
 "#;
-        let output = Command::new("uv")
-            .args(["run", "python", "-c", script])
+        let output = Command::new(std::env::var_os("PYSTAMPS_TEST_PYTHON").unwrap_or_else(|| "python".into()))
+            .args(["-c", script])
             .arg(&golden_root)
             .output()
             .unwrap();
@@ -1270,7 +1272,9 @@ heading: 12
     }
 
     fn workspace_validation_root() -> PathBuf {
-        workspace_root().join("inputs_and_outputs/InSAR_dataset_test")
+        std::env::var_os("PYSTAMPS_GOLDEN_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| workspace_root().join("inputs_and_outputs/InSAR_dataset_test"))
     }
 
     fn workspace_root() -> PathBuf {
@@ -1402,8 +1406,8 @@ for patch in patches:
     np.testing.assert_array_equal(golden["ij"][0, :], observed["ij"][0, :])
     np.testing.assert_array_equal(golden["ij"][-1, :], observed["ij"][-1, :])
 "#;
-        let output = Command::new("uv")
-            .args(["run", "python", "-c", script])
+        let output = Command::new(std::env::var_os("PYSTAMPS_TEST_PYTHON").unwrap_or_else(|| "python".into()))
+            .args(["-c", script])
             .arg(golden_root)
             .arg(observed_root)
             .args(patch_names)

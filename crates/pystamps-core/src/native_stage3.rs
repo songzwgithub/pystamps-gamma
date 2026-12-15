@@ -1392,8 +1392,8 @@ mod tests {
 
     fn run_python_stage3(root: &Path) {
         let script = "import sys; from pathlib import Path; from pystamps.pipeline.ported import stage3_select_ps; stage3_select_ps(Path(sys.argv[1]) / 'PATCH_1')";
-        let output = Command::new("uv")
-            .args(["run", "python", "-c", script])
+        let output = Command::new(std::env::var_os("PYSTAMPS_TEST_PYTHON").unwrap_or_else(|| "python".into()))
+            .args(["-c", script])
             .arg(root)
             .output()
             .unwrap();

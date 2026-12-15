@@ -2579,10 +2579,10 @@ mod tests {
             "import numpy as np; from scipy.io import loadmat; ph=loadmat({path:?})['ph']; assert ph.shape == (2, 2); np.testing.assert_allclose(ph, np.array([[1+2j, 3+4j], [5-6j, 7-8j]], dtype=np.complex64))",
             path = path.to_string_lossy()
         );
-        let status = Command::new("uv")
-            .args(["run", "python", "-c", &script])
+        let status = Command::new(std::env::var_os("PYSTAMPS_TEST_PYTHON").unwrap_or_else(|| "python".into()))
+            .args(["-c", &script])
             .status()
-            .expect("uv run python should be available for pySTAMPS tests");
+            .expect("configured Python should be available for pySTAMPS tests");
         assert!(
             status.success(),
             "scipy.io.loadmat failed for Rust-written ph matrix"
@@ -2609,10 +2609,10 @@ mod tests {
             "import numpy as np; from scipy import sparse; from scipy.io import loadmat; spread=loadmat({path:?})['spread']; csc=spread.tocsc(); assert sparse.issparse(spread); assert csc.shape == (3, 4); assert csc.nnz == 0; np.testing.assert_array_equal(csc.indptr, np.zeros(5, dtype=csc.indptr.dtype))",
             path = path.to_string_lossy()
         );
-        let status = Command::new("uv")
-            .args(["run", "python", "-c", &script])
+        let status = Command::new(std::env::var_os("PYSTAMPS_TEST_PYTHON").unwrap_or_else(|| "python".into()))
+            .args(["-c", &script])
             .status()
-            .expect("uv run python should be available for pySTAMPS tests");
+            .expect("configured Python should be available for pySTAMPS tests");
         assert!(
             status.success(),
             "scipy.io.loadmat failed for Rust-written sparse matrix"
@@ -2656,10 +2656,10 @@ mod tests {
             "import numpy as np; from scipy.io import loadmat; ph=loadmat({path:?})['ph_grid']; assert ph.shape == (2, 3, 2); np.testing.assert_allclose(ph.reshape(-1), np.arange(1, 13, dtype=np.complex64))",
             path = path.to_string_lossy()
         );
-        let status = Command::new("uv")
-            .args(["run", "python", "-c", &script])
+        let status = Command::new(std::env::var_os("PYSTAMPS_TEST_PYTHON").unwrap_or_else(|| "python".into()))
+            .args(["-c", &script])
             .status()
-            .expect("uv run python should be available for pySTAMPS tests");
+            .expect("configured Python should be available for pySTAMPS tests");
         assert!(
             status.success(),
             "scipy.io.loadmat failed for Rust-written 3-D complex array"
@@ -2674,10 +2674,10 @@ mod tests {
             "from scipy.io import savemat; savemat({path:?}, {{'small_baseline_flag': 'n'}})",
             path = path.to_string_lossy()
         );
-        let status = Command::new("uv")
-            .args(["run", "python", "-c", &script])
+        let status = Command::new(std::env::var_os("PYSTAMPS_TEST_PYTHON").unwrap_or_else(|| "python".into()))
+            .args(["-c", &script])
             .status()
-            .expect("uv run python should be available for pySTAMPS tests");
+            .expect("configured Python should be available for pySTAMPS tests");
         assert!(status.success());
 
         let data = MatData::read(&path).unwrap();

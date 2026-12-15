@@ -1748,7 +1748,6 @@ fn stage8_err_owned(message: String) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pystamps_parity::{compare_fixture_artifacts, ArtifactComparisonSpec, ParityTolerance};
     use std::fs;
 
     #[test]
@@ -1758,53 +1757,20 @@ mod tests {
         create_stage8_fixture(&rust_root, 3);
 
         run_stage8_native(&rust_root).unwrap();
-        let observed = MatData::read_selected(
-            rust_root.join("uw_space_time.mat"),
-            &["dph_noise", "dph_space_uw"],
+        let reference_script = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/reference_stage8.py");
+        let output = std::process::Command::new(
+            std::env::var_os("PYSTAMPS_TEST_PYTHON").unwrap_or_else(|| "python".into()),
         )
-        .unwrap();
-        assert_matrix_close(
-            &observed.get_f32_matrix("dph_noise").unwrap().values,
-            &[
-                -0.043821227,
-                0.15751110,
-                -0.10184394,
-                -0.043821212,
-                0.15751106,
-                -0.10184391,
-                -0.043821238,
-                0.15751114,
-                -0.10184396,
-            ],
-            1e-5,
-        );
-        assert_matrix_close(
-            &observed.get_f32_matrix("dph_space_uw").unwrap().values,
-            &[
-                0.37000006, 0.38099992, 0.39200020, 0.37000006, 0.38099986, 0.39200020, 0.37000006,
-                0.38100016, 0.39199996,
-            ],
-            1e-5,
-        );
-
-        let specs = vec![ArtifactComparisonSpec::new(
-            "uw_space_time.mat",
-            ["dph_noise", "dph_space_uw"],
-        )];
-        let summary = compare_fixture_artifacts(
-            8,
-            "merged",
-            "synthetic_stage8_edge_graph",
-            &rust_root,
-            &rust_root,
-            &specs,
-            &ParityTolerance::default(),
-        )
-        .unwrap();
+        .arg(reference_script)
+        .arg(&rust_root)
+        .output()
+        .expect("configured Python should be available for Stage 8 reference test");
         assert!(
-            summary.all_ok(),
-            "Stage 8 parity failures: {:?}",
-            summary.failures().collect::<Vec<_>>()
+            output.status.success(),
+            "Stage 8 independent Python comparison failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
         );
         fs::remove_dir_all(root).unwrap();
     }
@@ -1937,16 +1903,6 @@ mod tests {
             .add_f64_matrix("edgs", edge_count, 3, edgs)
             .unwrap();
         uw_interp.write().unwrap();
-    }
-
-    fn assert_matrix_close(observed: &[f32], expected: &[f32], tolerance: f32) {
-        assert_eq!(observed.len(), expected.len());
-        for (ix, (&left, &right)) in observed.iter().zip(expected.iter()).enumerate() {
-            assert!(
-                (left - right).abs() <= tolerance,
-                "value {ix} mismatch: observed={left} expected={right}"
-            );
-        }
     }
 
     fn temp_root(name: &str) -> std::path::PathBuf {

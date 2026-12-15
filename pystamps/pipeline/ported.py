@@ -9938,9 +9938,23 @@ def stage5_merge_and_ifgstd(
 
     from pystamps.native import native_binary_command
 
-    # === STAGE5_LOWMEM_STREAMING_DISPATCH_V1 ===
+    # === STAGE5_MODE_AWARE_DISPATCH_V2 ===
+    # The streaming merger is specific to SBAS datasets.
+    parms_path = _resolve_file(root, "parms.mat")
+    parms_raw = (
+        read_mat_variables(parms_path, ("small_baseline_flag",))
+        if parms_path is not None
+        else {}
+    )
+    small_baseline = (
+        _mat_text(
+            parms_raw.get("small_baseline_flag", "n"),
+            "n",
+        ).lower() == "y"
+    )
+
     # Stream one patch at a time for large SBAS stacks.
-    if os.environ.get(
+    if small_baseline and os.environ.get(
         "PYSTAMPS_STAGE5_LOWMEM",
         "1",
     ).strip().lower() not in {
@@ -10024,75 +10038,76 @@ def stage5_merge_and_ifgstd(
             + ", ".join(missing)
         )
 
-    # === STAGE5_IFGDAY_IX_CALL_V1 ===
-    # ifgday_ix is global SBAS network metadata.
-    # Preserve it from Stage-1 PATCH metadata after native merge.
-    from scipy.io import loadmat as _loadmat_ifg, savemat as _savemat_ifg
+    if small_baseline:
+        # === STAGE5_IFGDAY_IX_CALL_V1 ===
+        # ifgday_ix is global SBAS network metadata.
+        # Preserve it from Stage-1 PATCH metadata after native merge.
+        from scipy.io import loadmat as _loadmat_ifg, savemat as _savemat_ifg
 
-    _ifg_sources = sorted(root.glob("PATCH_*/ps1.mat"))
-    if not _ifg_sources:
-        raise PortedStageError(
-            "Stage-5 merge cannot preserve ifgday_ix: no PATCH_*/ps1.mat"
-        )
-
-    _ifg_reference = None
-    for _ifg_source in _ifg_sources:
-        _ifg_src = _loadmat_ifg(
-            _ifg_source, squeeze_me=False, struct_as_record=False
-        )
-        if "ifgday_ix" not in _ifg_src:
+        _ifg_sources = sorted(root.glob("PATCH_*/ps1.mat"))
+        if not _ifg_sources:
             raise PortedStageError(
-                f"{_ifg_source} has no ifgday_ix"
-            )
-        _ifg_arr = np.asarray(_ifg_src["ifgday_ix"])
-        if _ifg_arr.ndim != 2 or 2 not in _ifg_arr.shape:
-            raise PortedStageError(
-                f"{_ifg_source}: invalid ifgday_ix shape {_ifg_arr.shape}"
-            )
-        if _ifg_reference is None:
-            _ifg_reference = _ifg_arr.copy()
-        elif not np.array_equal(_ifg_reference, _ifg_arr):
-            raise PortedStageError(
-                "PATCH Stage-1 products contain inconsistent ifgday_ix"
+                "Stage-5 merge cannot preserve ifgday_ix: no PATCH_*/ps1.mat"
             )
 
-    assert _ifg_reference is not None
-    _ps2_path = root / "ps2.mat"
-    _ps2_raw = _loadmat_ifg(
-        _ps2_path, squeeze_me=False, struct_as_record=False
-    )
-    _ps2_existing = _ps2_raw.get("ifgday_ix")
-    _need_ifg_write = True
-    if _ps2_existing is not None:
-        _ps2_existing = np.asarray(_ps2_existing)
-        _need_ifg_write = not (
-            _ps2_existing.shape == _ifg_reference.shape
-            and np.array_equal(_ps2_existing, _ifg_reference)
-        )
+        _ifg_reference = None
+        for _ifg_source in _ifg_sources:
+            _ifg_src = _loadmat_ifg(
+                _ifg_source, squeeze_me=False, struct_as_record=False
+            )
+            if "ifgday_ix" not in _ifg_src:
+                raise PortedStageError(
+                    f"{_ifg_source} has no ifgday_ix"
+                )
+            _ifg_arr = np.asarray(_ifg_src["ifgday_ix"])
+            if _ifg_arr.ndim != 2 or 2 not in _ifg_arr.shape:
+                raise PortedStageError(
+                    f"{_ifg_source}: invalid ifgday_ix shape {_ifg_arr.shape}"
+                )
+            if _ifg_reference is None:
+                _ifg_reference = _ifg_arr.copy()
+            elif not np.array_equal(_ifg_reference, _ifg_arr):
+                raise PortedStageError(
+                    "PATCH Stage-1 products contain inconsistent ifgday_ix"
+                )
 
-    if _need_ifg_write:
-        _ps2_payload = {
-            _k: _v for _k, _v in _ps2_raw.items()
-            if not _k.startswith("__")
-        }
-        _ps2_payload["ifgday_ix"] = _ifg_reference
-        _ps2_tmp = _ps2_path.with_name(
-            _ps2_path.name + ".ifgday_fix.tmp"
+        assert _ifg_reference is not None
+        _ps2_path = root / "ps2.mat"
+        _ps2_raw = _loadmat_ifg(
+            _ps2_path, squeeze_me=False, struct_as_record=False
         )
-        _savemat_ifg(
-            _ps2_tmp,
-            _ps2_payload,
-            do_compression=False,
-            long_field_names=True,
-            oned_as="column",
-        )
-        _ps2_tmp.replace(_ps2_path)
+        _ps2_existing = _ps2_raw.get("ifgday_ix")
+        _need_ifg_write = True
+        if _ps2_existing is not None:
+            _ps2_existing = np.asarray(_ps2_existing)
+            _need_ifg_write = not (
+                _ps2_existing.shape == _ifg_reference.shape
+                and np.array_equal(_ps2_existing, _ifg_reference)
+            )
 
-    print(
-        "[STAGE5_MERGE] ifgday_ix preserved | "
-        f"shape={_ifg_reference.shape}",
-        flush=True,
-    )
+        if _need_ifg_write:
+            _ps2_payload = {
+                _k: _v for _k, _v in _ps2_raw.items()
+                if not _k.startswith("__")
+            }
+            _ps2_payload["ifgday_ix"] = _ifg_reference
+            _ps2_tmp = _ps2_path.with_name(
+                _ps2_path.name + ".ifgday_fix.tmp"
+            )
+            _savemat_ifg(
+                _ps2_tmp,
+                _ps2_payload,
+                do_compression=False,
+                long_field_names=True,
+                oned_as="column",
+            )
+            _ps2_tmp.replace(_ps2_path)
+
+        print(
+            "[STAGE5_MERGE] ifgday_ix preserved | "
+            f"shape={_ifg_reference.shape}",
+            flush=True,
+        )
 
     print(
         "[STAGE5_MERGE] native DONE | "
