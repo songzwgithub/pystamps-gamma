@@ -22,6 +22,7 @@ def register_adaptive_commands(subparsers):
     p.add_argument('--per-cell', type=int, default=4)
     p.add_argument('--max-arc-m', type=float, default=np.inf)
     p.add_argument('--prior-weight', type=float, default=0.05)
+    p.add_argument('--huber-delta', type=float, default=1.5, help='Used when NPZ includes parameter_scales')
     p.add_argument('--scratch-dir')
     p = subparsers.add_parser('ds-link', help='Experimental GAMMA RSLC neighborhood phase linking')
     p.add_argument('--gamma-root', required=True)
@@ -75,6 +76,13 @@ def _write_control(output, project, result, input_data):
             for k,v in arrays.items(): f.create_dataset(k,data=v)
             f.attrs['spatial_redundancy']=result.phase_adjustment.redundancy
             f.attrs['temporal_redundancy']=result.acquisition_adjustment.redundancy
+            robust=result.robust_adjustment
+            if robust is not None:
+                f.create_dataset('parameter_arc_weights',data=robust.weights)
+                f.create_dataset('parameter_scaled_residual',data=robust.scaled_residual)
+                f.create_dataset('parameter_scales',data=input_data['parameter_scales'])
+                f.attrs['robust_iterations']=robust.iterations
+                f.attrs['robust_converged']=robust.converged
         os.link(tmp,output)
     finally: tmp.unlink(missing_ok=True)
     return output
@@ -100,7 +108,8 @@ def run_adaptive_command(args):
             result=estimate_gamma_control_parameters(project,inp['rows'],inp['cols'],inp['xy_m'],inp['quality'],
                 inp['design'],inp['candidates'],cell_m=args.cell_m,reference_point_id=args.reference_point_id,
                 min_coherence=args.min_coherence,neighbors=args.neighbors,per_cell=args.per_cell,max_arc_m=args.max_arc_m,
-                budget=budget,scratch_dir=args.scratch_dir,reference_epoch=args.reference_epoch,prior_weight=args.prior_weight)
+                budget=budget,scratch_dir=args.scratch_dir,reference_epoch=args.reference_epoch,prior_weight=args.prior_weight,
+                parameter_scales=inp['parameter_scales'] if 'parameter_scales' in inp else None,huber_delta=args.huber_delta)
             output=_write_control(args.output,project,result,inp)
     print(f'[EXPERIMENTAL] {output}')
     return 0

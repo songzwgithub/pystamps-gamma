@@ -12,6 +12,7 @@ import tempfile
 import numpy as np
 from pystamps.network.control import ControlNetwork, build_control_network
 from pystamps.network.adjustment import NetworkSolution, adjust_network
+from pystamps.network.robust import RobustNetworkSolution, robust_adjust_network
 from pystamps.network.ambiguity import AmbiguitySolution, resolve_arc_ambiguities
 from pystamps.phase.arc_estimation import ArcSearchResult, search_arc_parameters
 from pystamps.runtime.resources import ResourceBudget
@@ -26,13 +27,15 @@ class ControlParameterResult:
     phase_adjustment: AmbiguitySolution | None = None
     acquisition_adjustment: NetworkSolution | None = None
     reference_epoch: int | None = None
+    robust_adjustment: RobustNetworkSolution | None = None
 
 def estimate_gamma_control_parameters(project, radar_rows, radar_cols, xy_m, quality,
                                       design, candidates, *, cell_m,
                                       reference_point_id, min_coherence,
                                       per_cell=4, min_quality=0.0, neighbors=6,
                                       max_arc_m=np.inf, budget=None, scratch_dir=None,
-                                      reference_epoch=None, prior_weight=0.05):
+                                      reference_epoch=None, prior_weight=0.05,
+                                      parameter_scales=None, huber_delta=1.5):
     """Sample only control points; keep arc phase observations on scratch disk.
 
     Design rows must align exactly to project.network.pairs. Parameters
@@ -40,7 +43,8 @@ def estimate_gamma_control_parameters(project, radar_rows, radar_cols, xy_m, qua
     LOS/vertical displacement belongs to the caller's design. All selected
     points must have finite nonzero complex samples; missing patterns are
     not yet supported. Adjusted node parameters are relative to the datum,
-    using equal weights because coherence is not an absolute variance.
+    using equal weights by default. Optional explicit parameter scales enable
+    robust relative weighting; coherence is not an absolute variance.
     """
     budget=budget or ResourceBudget.detect()
     rows=np.asarray(radar_rows); cols=np.asarray(radar_cols)
@@ -85,7 +89,10 @@ def estimate_gamma_control_parameters(project, radar_rows, radar_cols, xy_m, qua
             accepted=estimates.coherence>=min_coherence
             m_ok=int(accepted.sum())
             if m_ok<len(ids)-1: raise ValueError('too few accepted control arcs')
-            phase_solution=None; acquisition_solution=None
+            phase_solution=None; acquisition_solution=None; robust=None
+            if parameter_scales is not None:
+                robust=robust_adjust_network(len(ids),net.edges[accepted],estimates.parameters[accepted],
+                    parameter_scales=parameter_scales,reference=int(refs[0]),huber_delta=huber_delta)
             if reference_epoch is not None:
                 n_epoch=len(project.network.acquisitions.dates)
                 if not 0<=reference_epoch<n_epoch: raise ValueError('invalid temporal reference')
@@ -97,7 +104,8 @@ def estimate_gamma_control_parameters(project, radar_rows, radar_cols, xy_m, qua
                 independent=arcs[accepted]
                 sub=ResourceBudget(budget.cpu_threads,budget.work_bytes-reserve)
                 phase_solution=resolve_arc_ambiguities(len(ids),net.edges[accepted],independent,prior,
-                    reference=int(refs[0]),prior_weight=prior_weight,budget=sub)
+                    reference=int(refs[0]),prior_weight=prior_weight,budget=sub,
+                    weights=robust.weights if robust is not None else None)
                 del prior,independent
                 acquisition_solution=adjust_network(n_epoch,project.network.pairs,phase_solution.node_phase_rad.T,
                     reference=reference_epoch)
@@ -105,6 +113,7 @@ def estimate_gamma_control_parameters(project, radar_rows, radar_cols, xy_m, qua
             del arcs
     accepted=estimates.coherence>=min_coherence
     if np.count_nonzero(accepted)<len(ids)-1: raise ValueError('too few accepted control arcs')
-    solution=adjust_network(len(ids),net.edges[accepted],estimates.parameters[accepted],reference=int(refs[0]))
+    solution=(robust.solution if robust is not None else
+              adjust_network(len(ids),net.edges[accepted],estimates.parameters[accepted],reference=int(refs[0])))
     return ControlParameterResult(net,estimates,accepted,solution,int(reference_point_id),
-                                  phase_solution,acquisition_solution,reference_epoch)
+                                  phase_solution,acquisition_solution,reference_epoch,robust)

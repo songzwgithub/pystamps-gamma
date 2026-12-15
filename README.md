@@ -759,3 +759,14 @@ For the GAMMA SBAS `ps_calc_scla` parity sequence and the verified
 For kriging-enabled installations, use `python -m pip install '.[kriging]'`.
 The older non-kriging Stage-8 mode is retained when
 `scn_kriging_flag='n'`.
+
+## V2 development workflows and regression gate
+
+The named compatibility workflow is available through
+`pystamps plan --workflow stamps-sbas`; legacy stage arguments remain supported.
+The experimental control-network, DS phase-linking and PS/DS densification
+commands are `control-estimate`, `ds-link` and `hybrid-fuse`. They do not replace
+the established SBAS production workflow. `v2-acceptance` compares existing
+engineering products and measured runtime/memory across versions. See
+[R10 workflow and validation](docs/V2_MIGRATION_R10.md) and
+[R08/R09 scientific interfaces](docs/V2_MIGRATION_R08_R09.md).

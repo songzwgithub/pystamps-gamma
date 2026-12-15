@@ -201,6 +201,8 @@ def _parse_args() -> argparse.Namespace:
 
     from pystamps.workflows.adaptive_cli import register_adaptive_commands
     register_adaptive_commands(subparsers)
+    from pystamps.workflows.final_cli import register_final_commands
+    register_final_commands(subparsers)
 
     return parser.parse_args()
 
@@ -553,6 +555,10 @@ def main() -> int:
             "Use 'pystamps -g' to generate ./pystamps.yaml "
             "or run 'pystamps run'."
         )
+
+    if args.command in {"hybrid-fuse", "v2-acceptance"}:
+        from pystamps.workflows.final_cli import run_final_command
+        return run_final_command(args)
 
     if args.command in {"control-estimate", "ds-link"}:
         from pystamps.workflows.adaptive_cli import run_adaptive_command
