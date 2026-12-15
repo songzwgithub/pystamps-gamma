@@ -101,7 +101,8 @@ radar_frequency: 5400000000
     return project,geometry,rows,cols,xy,h,vel,H,vcoef,phi
 
 
-def test_real_gamma_support_and_densification(tmp_path):
+@pytest.mark.parametrize("ds_observation",["raw_diff","linked"])
+def test_real_gamma_support_and_densification(tmp_path,ds_observation):
     from pystamps.workflows.geodetic_support import prepare_ds_support
     from pystamps.workflows.geodetic_densify import densify_geodetic
     from pystamps.workflows.geodetic_aps import correct_geodetic_aps
@@ -114,13 +115,34 @@ def test_real_gamma_support_and_densification(tmp_path):
         for k,z in dict(dates=dates.astype('S10'),ifg_pairs=pairs,point_ids=np.arange(n),xy_m=xy[:n],radar_rows=rows[:n],radar_cols=cols[:n],node_model_flag=np.zeros(n,'u1'),node_parameters=np.column_stack((h[:n]-h[0],vel[:n]-vel[0])),node_parameter_covariance=np.zeros((n,2,2)),acquisition_phase_rad=phase,relative_ifg_phase_rad=relative,height_corrected_ifg_phase_rad=corrected,height_coefficient_rad_per_m=H[:n],velocity_coefficient_rad_per_mm_yr=vcoef,point_ifg_covariance_rad2=Q,temporal_redundancy=np.full(n,len(pairs)-len(dates)+1)).items(): f.create_dataset(k,data=z)
     c=APSConfig(1000.,.3,.01,3000.,neighbors=5,min_neighbors=3,min_observations=5,deformation_model='linear')
     correct_geodetic_aps(src,aps,config=c,budget=budget)
+    # Add a coherent velocity bias to only the raw target DIFF, within the
+    # support-agreement threshold. Linked mode must not inherit that bias.
+    if ds_observation=='linked':
+        for j,f in enumerate(p.source.interferograms):
+            arr=np.fromfile(f.diff,dtype='>c8').reshape(10,4)
+            arr[rows[n],cols[n]]*=np.exp(1j*.25*vcoef[j]); arr.tofile(f.diff)
     prepare_ds_support(p,rows[n:],cols[n:],xy[n:],support,xy_crs='EPSG:32650',range_looks=10,azimuth_looks=2,reference_epoch=ref,phase_aligned=True,phase_sign=1,max_ks=.2,max_mismatch_rad=.2,min_samples=8,min_support_fraction=.5,backend='python',tile_size=2,budget=budget)
     with h5py.File(support) as f: np.testing.assert_array_equal(f['support_status'][:],[0,4]); assert f['shp_count'][0]==20
     cfg=ArcFitConfig(12,.5,30.,1.,15.,min_observations=8,min_coherence=.85,min_objective_gap=.01,max_seeds=40)
-    densify_geodetic(p,src,aps,support,out,config=cfg,max_anchor_distance_m=3000.,neighbors=5,min_anchors=2,budget=budget)
+    densify_geodetic(p,src,aps,support,out,config=cfg,max_anchor_distance_m=3000.,neighbors=5,min_anchors=2,budget=budget,ds_observation=ds_observation,linked_epoch_sigma_rad=.05 if ds_observation=='linked' else None)
     with h5py.File(out) as f:
         assert f.attrs['ds_accepted_count']==1 and f['point_status'][n]==0 and f['point_status'][n+1]==2
         assert f['temporal_qc_status'][n]==0
+        assert f.attrs['ds_observation']==ds_observation
+        assert f['point_observation_type'][n]==(1 if ds_observation=='linked' else 0)
+        if ds_observation=='linked':
+            from pystamps.estimation.linked_observation import LinkedObservationModel
+            model=LinkedObservationModel(pairs,len(dates),.05,Q)
+            Hlink,_=model.project_geometry(H[n:n+1],cfg.max_abs_node_height_m)
+            X=np.column_stack((Hlink[0],vcoef)); C=model.covariance
+            np.testing.assert_allclose(f['ds_linked_relative_ifg_covariance_rad2'][:],C)
+            np.testing.assert_allclose(f['physical_parameter_covariance'][n],np.linalg.inv(X.T@np.linalg.solve(C,X)),rtol=1e-8)
+            # The stored observation must be an integer lift of the linked
+            # phase, not an integer lift of biased raw target DIFF.
+            with h5py.File(support) as sf:
+                relative=f['relative_ifg_phase_rad'][n]; reference=wrap(phi[0])
+                assert np.max(np.abs(wrap(relative-sf['linked_ifg_rad'][0]+reference)))<1e-6
+                assert np.max(np.abs(wrap(relative-sf['diff_wrapped_rad'][0]+reference)))>.01
         assert np.isfinite(f['height_corrected_los_std_mm'][n]).all()
         assert f['height_corrected_los_std_mm'][n,ref]==0.
         assert np.isfinite(f['aps_prediction_std_mm'][n]).all()

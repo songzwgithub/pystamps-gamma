@@ -49,12 +49,19 @@ def checked_temporal_solution(projector, y, *, min_redundancy, max_rms_rad):
 def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
                       max_anchor_distance_m,neighbors=6,min_anchors=2,min_consensus_fraction=0.75,
                       min_temporal_redundancy=1,max_temporal_rms_rad=.6,max_fit_rms_rad=2.,anchor_policy='unflagged',
-                      budget=None,scratch_dir=None,temporal_qc="diagnose",temporal_alpha=.01,temporal_max_cycles=2,temporal_min_gap=9.,temporal_max_errors=1,temporal_max_hypotheses=1000000):
+                      budget=None,scratch_dir=None,temporal_qc="diagnose",temporal_alpha=.01,temporal_max_cycles=2,temporal_min_gap=9.,temporal_max_errors=1,temporal_max_hypotheses=1000000,
+                      ds_observation='raw_diff',linked_epoch_sigma_rad=None,max_linked_geometry_error_rad=.3):
     budget=budget or ResourceBudget.detect(work_bytes=1024**3)
     if not np.isfinite(max_anchor_distance_m) or max_anchor_distance_m<=0 or not 2<=min_anchors<=neighbors<=64 or not 0<min_consensus_fraction<=1 or min_temporal_redundancy<1 or not np.isfinite(max_temporal_rms_rad) or max_temporal_rms_rad<=0 or not np.isfinite(max_fit_rms_rad) or max_fit_rms_rad<=0 or anchor_policy not in ('unflagged','all_estimable'):
         raise ValueError('invalid densification controls')
     if type(temporal_max_errors) is not int or temporal_max_errors not in (1,2) or type(temporal_max_hypotheses) is not int or temporal_max_hypotheses<1: raise ValueError("invalid temporal hypothesis bounds")
     if temporal_qc not in ('off','diagnose','reject') or not 0<temporal_alpha<1 or type(temporal_max_cycles) is not int or not 1<=temporal_max_cycles<=16 or not np.isfinite(temporal_min_gap) or temporal_min_gap<0: raise ValueError('invalid temporal hypothesis settings')
+    if ds_observation not in ('raw_diff','linked') or not np.isfinite(max_linked_geometry_error_rad) or max_linked_geometry_error_rad<=0:
+        raise ValueError('invalid DS observation or geometry tolerance')
+    if ds_observation=='linked' and (linked_epoch_sigma_rad is None or not np.isfinite(linked_epoch_sigma_rad) or linked_epoch_sigma_rad<=0):
+        raise ValueError('linked observation requires calibrated positive linked_epoch_sigma_rad')
+    if ds_observation=='raw_diff' and linked_epoch_sigma_rad is not None:
+        raise ValueError('linked_epoch_sigma_rad is only valid for linked observation')
     out=Path(output).resolve(); src=Path(network_path).resolve(); ap=Path(aps_path).resolve(); sp=Path(support_path).resolve()
     if out.exists(): raise FileExistsError(out)
     if not out.parent.is_dir(): raise FileNotFoundError(out.parent)
@@ -101,6 +108,11 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
             topo_sign=int(c.attrs['topo_phase_sign']),los_sign=int(c.attrs['los_phase_sign']),phase_geometry_confirmed=True)
         if not np.isclose(geometry.radar.wavelength,c.attrs['wavelength_m'],rtol=1e-10,atol=0) or not np.allclose(geometry.velocity_rad_per_mm_yr,c['velocity_coefficient_rad_per_mm_yr'][:],rtol=1e-10,atol=1e-12): raise ValueError('physical geometry/velocity coefficients differ')
         Q=2*c['point_ifg_covariance_rad2'][:]; vcoef=geometry.velocity_rad_per_mm_yr; href=c['height_coefficient_rad_per_m'][ref];
+        linked_model=None
+        if ds_observation=='linked':
+            from pystamps.estimation.linked_observation import LinkedObservationModel
+            linked_model=LinkedObservationModel(pairs,ne,linked_epoch_sigma_rad,cvs[ref]*Q/2)
+            Q=linked_model.covariance
         white=MaskWhitening(Q,max_bytes=max(8*t*t+256,32*1024**2)); temporal=TemporalProjector(pairs,Q,n_epochs=ne,reference=ref_epoch)
         tester=TemporalHypothesisTest(pairs,Q,n_epochs=ne,alpha=temporal_alpha,max_cycles=temporal_max_cycles,min_gap=temporal_min_gap,cache_bytes=min(free//8,32*1024**2),max_errors=temporal_max_errors,max_hypotheses=temporal_max_hypotheses) if temporal_qc!='off' else None
         eligible=(flag==0) if anchor_policy=='unflagged' else np.isin(flag,[0,1])
@@ -108,7 +120,7 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
         anchor_ids=np.flatnonzero(eligible)
         if len(anchor_ids)<min_anchors: raise ValueError('too few eligible nonreference PS anchors')
         tree=cKDTree(pxy[anchor_ids]); k=min(neighbors,len(anchor_ids)); block=max(1,min(256,(free*3//4)//max(1,256*(t+ne)+128*k)))
-        apscfg=APSConfig(**{f.name:a.attrs[f.name] for f in fields(APSConfig)})
+        apscfg=APSConfig(**{f.name:a.attrs.get(f.name,'separate' if f.name=='kriging_solver' else f.default) for f in fields(APSConfig)})
         A,names=deformation_design(dates,ref_epoch,apscfg.deformation_model)
         if not np.array_equal(a['model_names'][:],np.asarray(names,dtype='S40')) or not np.allclose(a['model_design'][:],A): raise ValueError('APS model design differs')
         apseligible=a['aps_anchor_eligible'][:].astype(bool); apseligible[ref]=False
@@ -140,16 +152,28 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
                 with h5py.File(tmp,'w') as f:
                     for key in ('reference_point_id','reference_epoch','reference_height_m','wavelength_m','los_phase_sign','xy_crs','range_looks','azimuth_looks','ifg_shape','rslc_shape'): f.attrs[key]=c.attrs[key]
                     f.attrs.update(schema='pystamps.geodetic_psds.v1',status='research_height_and_aps_corrected',source_network=str(src),source_aps=str(ap),source_support=str(sp),source_metadata_signature=source_signature,
-                        phase_method='DS linked phase for integer proposals; consensus raw GAMMA DIFF lift; exact fixed-integer target GLS',
-                        covariance_interpretation='conditional target parameter covariance from assumed (scale_target+scale_ref)*Q; not total corrected displacement uncertainty',
+                        phase_method=('DS linked phase for integer proposals and final linked observation GLS; raw DIFF used only for support screening' if linked_model is not None else 'DS linked phase for integer proposals; consensus raw GAMMA DIFF lift; exact fixed-integer target GLS'),
+                        covariance_interpretation=('conditional linked target epoch noise plus raw reference IFG covariance; not total corrected displacement uncertainty' if linked_model is not None else 'conditional target parameter covariance from assumed (scale_target+scale_ref)*Q; not total corrected displacement uncertainty'),
                         los_interpretation='residual height and modeled APS removed; residual orbit and integer/model errors remain; positive toward radar',
-                        status_codes='0: accepted; 1: duplicate control; 2: support rejected; 3: insufficient anchors; 4: integer consensus failure; 5: rank/condition failure; 6: physical model failure; 7: temporal redundancy or residual failure; 8: insufficient APS/model support; 9: control model unavailable',
+                        status_codes='0: accepted; 1: duplicate control; 2: support rejected; 3: insufficient anchors; 4: integer consensus failure; 5: rank/condition failure; 6: physical model failure; 7: temporal redundancy or residual failure; 8: insufficient APS/model support; 9: control model unavailable; 10: linked geometry mismatch',
                         anchor_policy=anchor_policy,max_anchor_distance_m=max_anchor_distance_m,neighbors=neighbors,min_anchors=min_anchors,min_consensus_fraction=min_consensus_fraction,min_temporal_redundancy=min_temporal_redundancy,max_temporal_rms_rad=max_temporal_rms_rad,max_fit_rms_rad=max_fit_rms_rad)
                     from dataclasses import asdict
                     for key,value in asdict(config).items(): f.attrs[key]=value
                     for key,value in {'dates':dates.astype('S10'),'ifg_pairs':pairs,'model_names':np.asarray(names,dtype='S40'),'model_design':A,'radar_rows':np.r_[pr,rows],'radar_cols':np.r_[pc,cols],'xy_m':np.vstack((pxy,xy)),'source_type':np.r_[np.zeros(nr,'u1'),np.ones(n,'u1')],'source_index':np.r_[ids,np.arange(n)],'point_variance_scale':np.r_[cvs,dvs],'control_model_flag':flag,'ds_support_status':d['support_status'][:]}.items(): f.create_dataset(key,data=value)
+                    f.attrs['ds_observation']=ds_observation
+                    f.attrs['max_linked_geometry_error_rad']=max_linked_geometry_error_rad
+                    if linked_model is not None:
+                        f.attrs['linked_epoch_sigma_rad']=linked_epoch_sigma_rad
+                        f.attrs['linked_geometry_model']='orthogonal projection of target baseline coefficient to directed temporal incidence space; reference coefficient unchanged; discarded target term bounded'
+                        f.attrs['linked_covariance_interpretation']='calibrated independent latent target epoch noise, differenced to IFGs, plus independent raw reference IFG noise; selection, overlapping support, atmosphere and integer uncertainty excluded'
+                        f.attrs['linked_temporal_qc_interpretation']='linked phases have built-in temporal closure; QC tests integer lifts and reference/geometry inconsistency, not independent linked-phase quality'
+                        f.attrs['point_variance_scale_interpretation']='raw DIFF variance scale only; DS values unused in linked mode'
+                        f.create_dataset('ds_linked_relative_ifg_covariance_rad2',data=Q)
                     total=nr+n
+                    f.create_dataset('point_observation_type',data=np.r_[np.zeros(nr,'u1'),np.full(n,1 if linked_model is not None else 0,'u1')])
+                    f.attrs['point_observation_type_codes']='0: raw DIFF; 1: linked target minus raw reference'
                     def ds(key,shape,dtype='f8',fill=np.nan): return f.create_dataset(key,shape=shape,dtype=dtype,chunks=(min(total,128),*tuple(min(x,32) for x in shape[1:])),fillvalue=fill)
+                    geometry_error=ds('linked_geometry_error_bound_rad',(total,))
                     stat=ds('point_status',(total,),'u1',255); pars=ds('physical_parameters',(total,2)); cov=ds('physical_parameter_covariance',(total,2,2))
                     phase=ds('height_corrected_acquisition_phase_rad',(total,ne)); aps=ds('aps_rad',(total,ne)); var=ds('aps_prediction_variance_rad2',(total,ne)); los=ds('aps_corrected_los_mm',(total,ne)); final=ds('deformation_model_parameters_mm',(total,A.shape[1])); rms=ds('deformation_residual_rms_mm',(total,)); cnt=ds('aps_anchor_count',(total,ne),'i4',0)
                     pst=ds('height_corrected_los_std_mm',(total,ne)); ast=ds('aps_prediction_std_mm',(total,ne))
@@ -174,6 +198,9 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
                     from pystamps.prep.gamma_geometry import calculate_candidate_geometry
                     for b0 in range(0,n,block):
                         b1=min(n,b0+block); g=replace(geometry,points=calculate_candidate_geometry(rows[b0:b1],cols[b0:b1],geometry.radar)); H=np.column_stack([g.height_column(j) for j in range(t)])
+                        if linked_model is not None:
+                            H,error=linked_model.project_geometry(H,config.max_abs_node_height_m)
+                            geometry_error[nr+b0:nr+b1]=error
                         distances,ix=tree.query(xy[b0:b1],k=k,distance_upper_bound=max_anchor_distance_m,workers=budget.cpu_threads)
                         raw=d['diff_wrapped_rad'][b0:b1]; linked=d['linked_ifg_rad'][b0:b1]; matched=d['matched_ifg'][b0:b1]; support_status=d['support_status'][b0:b1]
                         for j,i in enumerate(range(b0,b1)):
@@ -182,11 +209,15 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
                             if support_status[j]!=0: stat[p]=2; continue
                             anchor=anchor_ids[ix[j,np.isfinite(distances[j])]]
                             if len(anchor)<min_anchors: stat[p]=3; continue
-                            result=fit_target(raw[j],linked[j],matched[j],reference_raw,H[j],href,rel[anchor],hc[anchor],ppar[anchor,0]+rh,vcoef,ScaledWhitening(white,(dvs[i]+cvs[ref])/2),config,reference_height_m=rh,min_anchors=min_anchors,min_consensus_fraction=min_consensus_fraction,max_mismatch_rad=float(d.attrs['max_mismatch_rad']),max_fit_rms_rad=max_fit_rms_rad,work_bytes=fit_bytes)
+                            if linked_model is not None and error[j]>max_linked_geometry_error_rad: stat[p]=10; continue
+                            # Raw DIFF matching is retained as a gate, never as an independent extra observation.
+                            obs=linked[j] if linked_model is not None else raw[j]
+                            noise_scale=1. if linked_model is not None else (dvs[i]+cvs[ref])/2
+                            result=fit_target(obs,linked[j],matched[j],reference_raw,H[j],href,rel[anchor],hc[anchor],ppar[anchor,0]+rh,vcoef,ScaledWhitening(white,noise_scale),config,reference_height_m=rh,min_anchors=min_anchors,min_consensus_fraction=min_consensus_fraction,max_mismatch_rad=float(d.attrs['max_mismatch_rad']),max_fit_rms_rad=max_fit_rms_rad,work_bytes=fit_bytes)
                             ac[p]=result.anchor_count; nc[p]=result.consensus_count; fc[p]=result.conflict_count
                             if result.status: stat[p]=result.status+2; continue
                             if tester is not None:
-                                q=tester.test(result.relative_ifg,H[j],href,rh,variance_scale=(dvs[i]+cvs[ref])/2)
+                                q=tester.test(result.relative_ifg,H[j],href,rh,variance_scale=noise_scale)
                                 qs[p]=q.status; qd[p]=q.dof; qi[p]=q.candidate_ifg; qk[p]=q.candidate_cycles; qp[p]=q.p_value; qg[p]=q.gap
                                 if q.candidate_ifgs:
                                     qix[p,:len(q.candidate_ifgs)]=q.candidate_ifgs; qvec[p,:len(q.candidate_cycle_vector)]=q.candidate_cycle_vector
@@ -194,7 +225,7 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
                                 if temporal_qc=='reject' and q.status!=0: stat[p]=7; continue
                             z,r,degree,rr,ok=checked_temporal_solution(temporal,result.height_corrected_ifg,min_redundancy=min_temporal_redundancy,max_rms_rad=max_temporal_rms_rad); tdof[p]=degree; tr[p]=r; trms[p]=rr
                             if not ok: stat[p]=7; continue
-                            pst[p]=np.sqrt(temporal.conditional_variance(result.height_corrected_ifg,H[j],vcoef,result.covariance,covariance_scale=(dvs[i]+cvs[ref])/2))*abs(factor)
+                            pst[p]=np.sqrt(temporal.conditional_variance(result.height_corrected_ifg,H[j],vcoef,result.covariance,covariance_scale=noise_scale))*abs(factor)
                             stat[p]=8; pars[p]=result.parameters; cov[p]=result.covariance; fitr[p]=result.residual_rms_rad; ri[p]=result.relative_ifg; hi[p]=result.height_corrected_ifg; phase[p]=z
                         if b0==0 or b1==n or (b0//block)%20==0: print(f'[DENSIFY] {b1}/{n} DS targets',flush=True)
                     # No target contributes to its own APS or to other DS targets.

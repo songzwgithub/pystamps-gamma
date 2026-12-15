@@ -187,9 +187,14 @@ def task_output(raw, task, work):
     return path
 
 
+def _required_options(task,opts):
+    extra=('linked_epoch_sigma_rad',) if task==DENSIFY and opts.get('ds_observation')=='linked' else ()
+    return (*REQUIRED[task],*extra)
+
+
 def task_args(raw,task,base,work,data):
     section=SECTIONS[task]; opts=raw[section]
-    mandatory=('output',*REQUIRED[task]) if task in (NETWORK,APS,DENSIFY) else ('input','output',*REQUIRED[task])
+    mandatory=('output',*_required_options(task,opts)) if task in (NETWORK,APS,DENSIFY) else ('input','output',*_required_options(task,opts))
     missing=[k for k in mandatory if opts.get(k) is None]
     if missing: raise ValueError(f'{section}: configure {missing} before running')
     input_path=task_output(raw,DEPS[task][0],work) if task in (NETWORK,APS,DENSIFY) else _absolute(opts['input'],base)
@@ -438,7 +443,7 @@ def run_application_command(args):
             else:
                 opts=raw[SECTIONS[task]]
                 out['tasks'].append({'task':task,'method':opts['method'],'depends_on':DEPS[task],
-                  'output':str(task_output(raw,task,work)),'missing':[k for k in (REQUIRED[task] if task in (NETWORK,APS,DENSIFY) else ('input',*REQUIRED[task])) if opts.get(k) is None or (k in ('phase_aligned','same_geometry','phase_geometry_confirmed') and opts.get(k) is not True)]})
+                  'output':str(task_output(raw,task,work)),'missing':[k for k in (_required_options(task,opts) if task in (NETWORK,APS,DENSIFY) else ('input',*_required_options(task,opts))) if opts.get(k) is None or (k in ('phase_aligned','same_geometry','phase_geometry_confirmed') and opts.get(k) is not True)]})
         print(json.dumps(out,indent=2)); return 0
     if args.status:
         if profile=='stamps-sbas':

@@ -1,10 +1,10 @@
 """DS-assisted fixed-integer densification from redundant PS controls.
 
-The linked phase is used only for model-based integer proposals; the final
-relative phase is an exact integer lift of the measured GAMMA DIFF. The
-conditional target GLS therefore uses the original DIFF covariance, not a
-fictitious independent linked-phase covariance. Common wrong integer shifts
-cannot be identified solely by agreement of multiple anchors.
+The default final observation is measured GAMMA DIFF; linked phase proposes
+integers. The S07 linked-observation mode passes the linked phase itself as
+``raw`` and supplies a compatible covariance and target geometry. In either
+case the result is an exact integer lift of the chosen observation, not an
+independent combination of both. Shared wrong integer shifts are possible.
 """
 from dataclasses import dataclass
 import numpy as np
@@ -66,8 +66,8 @@ def fit_target(raw,linked,matched,reference_raw,target_height_coeff,reference_he
         # Exact identity b_t*h_t - b_a*h_a = b_t*(h_t-h_a)+(b_t-b_a)*h_a.
         offset=(h-ah[i])*ha[i]
         phase=wrap(linked-ref-ar[i]-offset); phase[~good]=np.nan
-        # Linked observation covariance is only a search metric here, not a
-        # calibrated covariance for the DS phase. Use raw DIFF for final GLS.
+        # Target-reference covariance is a search metric for target-anchor
+        # proposals; it is the supplied observation covariance for final GLS.
         f=fit_geodetic_arc(phase,h,h,v,whitening,config,work_bytes=work_bytes)
         if f.status!=0: continue
         pred=ar[i]+f.unwrapped+offset

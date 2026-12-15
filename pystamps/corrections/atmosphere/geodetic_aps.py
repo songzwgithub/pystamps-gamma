@@ -1,8 +1,8 @@
 """Local differential ordinary kriging for a temporally referenced APS field.
 
-Fixed exponential covariance, calibrated by the caller. Leave the target and
-spatial reference out of the samples. Both predictors sum to one, so their
-difference cancels a common reference error. Variance is conditional on the
+Exponential covariance, fixed or pooled robust calibration. Leave the target
+and reference out of samples. Joint difference weights sum to zero, so a
+common reference error cancels. Variance is conditional on the
 spatial covariance model, not total time-series or deformation uncertainty.
 """
 from dataclasses import dataclass
@@ -23,6 +23,11 @@ class APSConfig:
     deformation_model: str = 'linear_annual'
     min_observations: int = 12
     anchor_policy: str = 'all_estimable'
+    kriging_solver: str = 'joint'
+    covariance_method: str = 'fixed'
+    variogram_max_points: int = 256
+    variogram_max_epochs: int = 64
+    variogram_bins: int = 12
 
     def __post_init__(self):
         if any(not np.isfinite(x) or x <= 0 for x in (self.range_m,self.sill_rad2,self.nugget_rad2,self.max_distance_m,self.smooth_days)):
@@ -31,6 +36,10 @@ class APSConfig:
             raise ValueError('invalid APS neighborhood or temporal support')
         if self.deformation_model not in ('linear','linear_annual','quadratic_annual') or self.anchor_policy not in ('all_estimable','unflagged'):
             raise ValueError('unsupported APS model or anchor policy')
+        if self.kriging_solver not in ('joint','separate') or self.covariance_method not in ('fixed','pooled_robust'):
+            raise ValueError('unsupported APS covariance or kriging solver')
+        if any(not isinstance(x,(int,np.integer)) or isinstance(x,(bool,np.bool_)) for x in (self.variogram_max_points,self.variogram_max_epochs,self.variogram_bins)) or not 16<=self.variogram_max_points<=1024 or not 4<=self.variogram_max_epochs<=256 or not 6<=self.variogram_bins<=32:
+            raise ValueError('invalid variogram sampling limits')
 
 
 def deformation_design(dates, reference, model):
@@ -78,11 +87,19 @@ def _weights(xy, target, cfg):
 def differential_prediction(xy, values, target, reference, target_ids, reference_ids, cfg):
     """Predict target-reference latent field and conditional error variance."""
     it=np.asarray(target_ids,dtype=int); ir=np.asarray(reference_ids,dtype=int)
-    wt=_weights(xy[it],target,cfg); wr=_weights(xy[ir],reference,cfg)
     ids,inv=np.unique(np.r_[it,ir],return_inverse=True)
-    w=np.zeros(len(ids)); np.add.at(w,inv,np.r_[wt,-wr]); X=xy[ids]
+    X=xy[ids]
     K=cfg.sill_rad2*np.exp(-distance.cdist(X,X)/cfg.range_m); K.flat[::len(ids)+1]+=cfg.nugget_rad2
     c=cfg.sill_rad2*(np.exp(-np.linalg.norm(X-target,axis=1)/cfg.range_m)-np.exp(-np.linalg.norm(X-reference,axis=1)/cfg.range_m))
+    if cfg.kriging_solver=='joint':
+        # Minimize w.T K w - 2 w.T c subject to sum(w)=0.
+        # A joint union of both local neighborhoods admits the separate
+        # predictor as a feasible point, so its modeled variance cannot increase.
+        u=cho_solve(cho_factor(K,lower=True),np.column_stack((c,np.ones(len(ids)))))
+        w=u[:,0]-u[:,1]*(u[:,0].sum()/u[:,1].sum())
+    else:
+        wt=_weights(xy[it],target,cfg); wr=_weights(xy[ir],reference,cfg)
+        w=np.zeros(len(ids)); np.add.at(w,inv,np.r_[wt,-wr])
     prior=2*cfg.sill_rad2*(-np.expm1(-np.linalg.norm(target-reference)/cfg.range_m))
     variance=prior-2*w@c+w@K@w
     if variance < -1e-8*cfg.sill_rad2: raise ArithmeticError('negative conditional kriging variance')

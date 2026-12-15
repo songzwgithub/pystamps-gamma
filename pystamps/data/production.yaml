@@ -505,6 +505,11 @@ geodetic_aps:
   deformation_model: linear_annual # linear | linear_annual | quadratic_annual
   min_observations: 12
   anchor_policy: all_estimable    # all_estimable | unflagged
+  kriging_solver: joint           # joint | separate (legacy)
+  covariance_method: fixed       # fixed | pooled_robust; configured range/sill/nugget are initial values for pooled fitting
+  variogram_max_points: 256
+  variogram_max_epochs: 64
+  variogram_bins: 12
   scratch_dir: null
 
 # S04: DS phase linking over the full original SLC support of each DIFF cell.
@@ -534,6 +539,9 @@ ds_support:
 # network_adjustment, geodetic_aps and ds_support outputs. No independent NPZ.
 geodetic_densification:
   method: integer_consensus_gls
+  ds_observation: raw_diff       # raw_diff | linked; no double counting
+  linked_epoch_sigma_rad: null   # required calibrated positive epoch sigma for linked mode
+  max_linked_geometry_error_rad: 0.3 # reject nonclosing target geometry beyond bound
   output: research/geodetic_psds.h5
   max_anchor_distance_m: null
   neighbors: 6

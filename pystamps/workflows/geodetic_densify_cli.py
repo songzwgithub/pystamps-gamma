@@ -7,7 +7,7 @@ from pystamps.runtime.resources import ResourceBudget
 SUPPORT_OPTIONS=('xy_crs','range_looks','azimuth_looks','reference_epoch','phase_aligned','phase_sign','max_ks','max_mismatch_rad','min_match_fraction','min_samples','min_support_fraction','min_model_score','emi_regularization','backend','tile_size')
 SUPPORT_REQUIRED=('xy_crs','range_looks','azimuth_looks','reference_epoch','phase_aligned','phase_sign','max_ks','max_mismatch_rad')
 FIT_OPTIONS=tuple(f.name for f in fields(ArcFitConfig) if f.name!='max_geometry_error_rad')
-DENSIFY_OPTIONS=('max_anchor_distance_m','neighbors','min_anchors','min_consensus_fraction','min_temporal_redundancy','max_temporal_rms_rad','max_fit_rms_rad','anchor_policy','scratch_dir','temporal_qc','temporal_alpha','temporal_max_cycles','temporal_min_gap','temporal_max_errors','temporal_max_hypotheses',*FIT_OPTIONS)
+DENSIFY_OPTIONS=('max_anchor_distance_m','neighbors','min_anchors','min_consensus_fraction','min_temporal_redundancy','max_temporal_rms_rad','max_fit_rms_rad','anchor_policy','scratch_dir','temporal_qc','temporal_alpha','temporal_max_cycles','temporal_min_gap','temporal_max_errors','temporal_max_hypotheses','ds_observation','linked_epoch_sigma_rad','max_linked_geometry_error_rad',*FIT_OPTIONS)
 DENSIFY_REQUIRED=('max_anchor_distance_m',*(f.name for f in fields(ArcFitConfig) if f.default is MISSING))
 
 
@@ -30,6 +30,9 @@ def register_densify_commands(subparsers):
     p.add_argument('--temporal-qc',choices=('off','diagnose','reject'),default='diagnose')
     p.add_argument('--temporal-alpha',type=float,default=.01); p.add_argument('--temporal-max-cycles',type=int,default=2); p.add_argument('--temporal-min-gap',type=float,default=9.)
     p.add_argument('--temporal-max-errors',type=int,choices=(1,2),default=1); p.add_argument('--temporal-max-hypotheses',type=int,default=1000000)
+    p.add_argument('--ds-observation',choices=('raw_diff','linked'),default='raw_diff')
+    p.add_argument('--linked-epoch-sigma-rad',type=float)
+    p.add_argument('--max-linked-geometry-error-rad',type=float,default=.3)
     for f in fields(ArcFitConfig):
         if f.name not in FIT_OPTIONS: continue
         kw={'choices':('local','strict')} if f.name=='search_policy' else {'type':int if f.name in ('min_observations','max_seeds','max_iterations','max_grid_candidates') else float}

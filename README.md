@@ -806,3 +806,7 @@ See [S05 documentation](docs/V2_S05_QUALITY_PRECISION.md) for correlated tempora
 ## S06: bounded integer search and calibrated point variance
 
 See [S06 documentation](docs/V2_S06_INTEGER_STOCHASTIC.md) for connected conflict-cycle search, multiple-IFG hypothesis tests, strict local search, and point-dependent GLS.
+
+## S07: minimum-variance differential APS and linked DS observation
+
+See [S07 documentation](docs/V2_S07_JOINT_PSDS_APS.md) for joint differential kriging, robust pooled residual variograms and optional linked DS GLS.

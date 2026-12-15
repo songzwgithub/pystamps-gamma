@@ -13,7 +13,9 @@ def register_aps_commands(subparsers):
         kw={}
         if f.name=='deformation_model': kw['choices']=('linear','linear_annual','quadratic_annual')
         elif f.name=='anchor_policy': kw['choices']=('all_estimable','unflagged')
-        else: kw['type']=int if f.name in ('neighbors','min_neighbors','temporal_min_samples','min_observations') else float
+        elif f.name=='kriging_solver': kw['choices']=('joint','separate')
+        elif f.name=='covariance_method': kw['choices']=('fixed','pooled_robust')
+        else: kw['type']=int if f.name in ('neighbors','min_neighbors','temporal_min_samples','min_observations','variogram_max_points','variogram_max_epochs','variogram_bins') else float
         if f.default is MISSING: kw['required']=True
         else: kw['default']=f.default
         p.add_argument('--'+f.name.replace('_','-'),**kw)

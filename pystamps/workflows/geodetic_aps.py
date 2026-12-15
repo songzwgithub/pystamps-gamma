@@ -1,5 +1,5 @@
 """S03: local APS prediction and deformation-model refit on S02 control points."""
-from dataclasses import asdict
+from dataclasses import asdict,replace
 import os
 from pathlib import Path
 import tempfile
@@ -47,6 +47,13 @@ def correct_geodetic_aps(network_path,output,*,config,budget=None,scratch_dir=No
             if np.any(np.isfinite(phase[:,ref]) & (np.abs(phase[:,ref])>1e-6)): raise ValueError('spatial reference phase must be zero')
             if np.any(np.isfinite(phase[ref_epoch]) & (np.abs(phase[ref_epoch])>1e-6)): raise ValueError('temporal reference phase must be zero')
             phase.flush(); residual.flush()
+            requested_covariance=(config.range_m,config.sill_rad2,config.nugget_rad2)
+            calibration=None
+            if config.covariance_method=='pooled_robust':
+                from pystamps.corrections.atmosphere.geodetic_variogram import fit_pooled_variogram
+                calibration=fit_pooled_variogram(xy,residual,eligible,ref_epoch,config,work_bytes=free-cache_bytes)
+                config=replace(config,range_m=calibration.range_m,sill_rad2=calibration.sill_rad2,nugget_rad2=calibration.nugget_rad2)
+                print(f'[APS_VARIOGRAM] range={config.range_m:.3f} m; sill={config.sill_rad2:.6g}; nugget={config.nugget_rad2:.6g}',flush=True)
             fd,name=tempfile.mkstemp(prefix=out.name+'.',suffix='.tmp',dir=out.parent); os.close(fd); tmp=Path(name)
             try:
                 with h5py.File(tmp,'w') as o:
@@ -55,12 +62,21 @@ def correct_geodetic_aps(network_path,output,*,config,budget=None,scratch_dir=No
                     for k in ('reference_point_id','reference_epoch','wavelength_m','los_phase_sign','xy_crs','reference_height_m'):
                         o.attrs[k]=f.attrs[k]
                     o.attrs.update(schema='pystamps.geodetic_aps.v1',status='aps_corrected_source_phase',source_network=str(src),
-                        aps_model='local differential ordinary kriging; leave target and reference out; fixed exponential covariance',
+                        aps_model=f'{config.kriging_solver} local differential kriging; leave target and reference out; {config.covariance_method} exponential covariance',
                         variance_interpretation='conditional spatial prediction error under specified covariance; no temporal, geometry, ambiguity, or orbit uncertainty',
                         los_interpretation='residual-height and modeled APS removed; residual orbit and model errors remain; positive toward radar',
                         parameter_fit='OLS descriptive fit on corrected observed acquisition phases; no formal covariance',
                         model_parameter_units='velocity: mm/year; acceleration: mm/year^2; harmonic coefficients: mm')
                     for k,v in asdict(config).items(): o.attrs[k]=v
+                    o.attrs['requested_covariance_range_sill_nugget']=requested_covariance
+                    if calibration is not None:
+                        o.attrs['variogram_fit_interpretation']='pooled robust residual semivariogram; conditional empirical spatial model, not independently calibrated atmosphere variance'
+                        o.attrs['variogram_fit_condition']=calibration.condition
+                        o.attrs['variogram_sample_point_count']=calibration.sample_points
+                        o.attrs['variogram_sample_epoch_count']=calibration.sample_epochs
+                        o.create_dataset('variogram_distance_m',data=calibration.distance_m)
+                        o.create_dataset('variogram_semivariance_rad2',data=calibration.semivariance_rad2)
+                        o.create_dataset('variogram_pair_epoch_count',data=calibration.count)
                     o.create_dataset('model_names',data=np.asarray(names,dtype='S40')); o.create_dataset('model_design',data=A)
                     o.create_dataset('aps_anchor_eligible',data=eligible)
                     chunk=(min(n,256),min(t,32))
