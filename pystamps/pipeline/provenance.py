@@ -137,6 +137,7 @@ _STAGE_PARM_KEYS: dict[int, tuple[str, ...]] = {
         "scla_deramp",
         "subtr_tropo",
         "sb_scla_drop_index",
+        "scn_kriging_flag",
     ),
     8: (
         "small_baseline_flag",

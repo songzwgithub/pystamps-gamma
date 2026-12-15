@@ -139,12 +139,16 @@ def _stage1_dataset_complete(dataset: DatasetLayout) -> bool:
 
 
 def ensure_stage1_dataset(context: PipelineContext) -> DatasetLayout:
+    from pystamps.workflow_settings import check_prepared, record_prepared
     dataset = discover_dataset(context.dataset_root)
-
+    prepare = context.run_config.gamma_prepare
+    complete = _stage1_dataset_complete(dataset)
+    if complete or (context.dataset_root / ".pystamps-gamma-prepare.json").is_file():
+        check_prepared(context.dataset_root, prepare)
     if context.start_step > 1:
         return dataset
 
-    if _stage1_dataset_complete(dataset):
+    if complete:
         print("[STAGE1] Existing Stage-1 dataset is complete; reuse.", flush=True)
         return dataset
 
@@ -177,16 +181,24 @@ def ensure_stage1_dataset(context: PipelineContext) -> DatasetLayout:
     print("[STAGE1] Preparing Stage 1 from GAMMA inputs automatically...", flush=True)
     print()
 
+    from pystamps.prep.gamma_patches import PatchConfig
+    from pystamps.prep.gamma_ps_optimization import PSOptimizationConfig
     ref = context.run_config.reference
     cfg = GammaStage1Config(
         candidate=CandidateConfig(
-            da_threshold=0.60,
-            min_valid_fraction=0.90,
-            block_rows=2048,
-            mli_is_power=True,
-            normalize_per_image=False,
+            da_threshold=prepare.da_threshold,
+            min_valid_fraction=prepare.min_valid_fraction,
+            block_rows=prepare.block_rows,
+            mli_is_power=prepare.mli_is_power,
+            normalize_per_image=prepare.normalize_per_image,
         ),
-        candidate_source="rslc_sbas",
+        candidate_source=prepare.candidate_source,
+        reference_date=prepare.reference_date,
+        patches=PatchConfig(**prepare.patches),
+        ps_optimization=PSOptimizationConfig(**prepare.ps_optimization),
+        auto_patch_layout=prepare.auto_patch_layout,
+        max_invalid_interferograms=prepare.max_invalid_interferograms,
+        minimum_patch_candidates=prepare.minimum_patch_candidates,
         reference_lon=ref.longitude,
         reference_lat=ref.latitude,
         reference_radius_m=(
@@ -195,8 +207,8 @@ def ensure_stage1_dataset(context: PipelineContext) -> DatasetLayout:
             else None
         ),
         dem_directory=dem_directory,
-        range_looks=None,
-        azimuth_looks=None,
+        range_looks=prepare.range_looks,
+        azimuth_looks=prepare.azimuth_looks,
         sbas_deramp_mode="none",
         force=False,
     )
@@ -266,6 +278,7 @@ def ensure_stage1_dataset(context: PipelineContext) -> DatasetLayout:
             "but the resulting Stage-1 dataset is incomplete."
         )
 
+    record_prepared(context.dataset_root, prepare)
     print("[STAGE1] Automatic Stage-1 preparation completed.", flush=True)
     print(f"[STAGE1] patch count: {len(dataset.patches)}", flush=True)
     print("============================================================", flush=True)

@@ -276,3 +276,147 @@ tools:
 compat:
   reference_root: null
   strict_reference: false
+
+# ============================================================
+# Unified application (MintPy-inspired). All original production
+# sections above remain active. `pystamps process` merges the
+# packaged defaults with this project template. No silent method
+# substitution. Use --plan or --show-config before running.
+# ============================================================
+application:
+  # stamps-sbas | adaptive-psi | ds-link | hybrid-psds
+  workflow: stamps-sbas
+
+# Candidate preparation. These defaults match the previous automatic
+# GAMMA preparation. Changing them on an already prepared dataset requires
+# a separate work_dir (the old candidate set must not be silently reused).
+gamma_prepare:
+  candidate_source: rslc_sbas  # rslc_sbas | mli
+  da_threshold: 0.60
+  min_valid_fraction: 0.90
+  # The following three options are consumed by the MLI candidate path.
+  # RSLC-SB memory/parallelism is controlled by runtime.stage1_* above.
+  block_rows: 2048
+  mli_is_power: true
+  normalize_per_image: false
+  range_looks: null       # auto from GAMMA geometry
+  azimuth_looks: null     # auto from GAMMA geometry
+  reference_date: null    # auto, or quoted 'YYYYMMDD'
+  max_invalid_interferograms: 1
+  minimum_patch_candidates: 20
+  auto_patch_layout: true
+  # {} preserves the original PatchConfig defaults. Example:
+  # patches: {range_patches: 4, azimuth_patches: 4, range_overlap: 50, azimuth_overlap: 50}
+  patches: {}
+  # {} preserves PSOptimizationConfig defaults, including enabled=false.
+  # Optional engineering spatial thinning, e.g.
+  # ps_optimization: {enabled: true, cell_rows: 32, cell_cols: 32, max_candidates_per_cell: 32, global_max_candidates: 1000000, target_candidates_per_patch: 25000}
+  ps_optimization: {}
+
+# Scientific parameter overrides for the compatibility pipeline.
+# null = leave current parms.mat value unchanged (on a fresh project,
+# retain its established production default). Quote string flags 'y'/'n'.
+# Changing a parameter requires running from its earliest consuming step
+# and completing downstream steps before products.export.
+stamps_parameters:
+  # scatterers.coherence (step 2)
+  filter_grid_size: null          # metres; new project default 50
+  clap_win: null                  # samples; default 32
+  clap_low_pass_wavelength: null  # metres; default 800
+  clap_alpha: null                # default 1.0
+  clap_beta: null                 # default 0.3
+  max_topo_err: null              # metres; default 15
+  gamma_change_convergence: null  # default 1.0e-4
+  gamma_max_iterations: null      # default 25
+  # scatterers.select (step 3)
+  select_method: null             # PERCENT | DENSITY; default PERCENT
+  percent_rand: null              # default 1.0
+  density_rand: null              # default 2.0
+  gamma_stdev_reject: null        # default 0.0
+  # scatterers.weed (step 4)
+  weed_standard_dev: null         # radians; default 1.0
+  weed_max_noise: null            # radians; null retains infinity default
+  weed_time_win: null             # days; default 730
+  weed_zero_elevation: null       # 'y' | 'n'
+  weed_neighbours: null           # 'y' | 'n'
+  # phase.unwrap (step 6)
+  unwrap_method: null             # 3D | 3D_NEW | 3D_SMALL_DEF | 3D_QUICK | 3D_NO_DEF | 2D
+  unwrap_grid_size: null          # metres; default 200
+  unwrap_gold_n_win: null          # samples; default 32
+  unwrap_time_win: null           # days; default 730
+  unwrap_la_error_flag: null      # 'y' | 'n'
+  # corrections.scla and corrections.scn (steps 7 and 8)
+  # 'y' = exact StaMPS-parity kriging; GACOS and post_unwrap_deramp must be disabled.
+  # 'n' = existing non-kriging SCN filter. null = preserve historical selection.
+  scn_kriging_flag: null
+  scn_time_win: null              # days; default 365
+  scn_wavelength: null            # metres; default 100
+
+# Extra execution knobs; null preserves current environment or kernel default.
+# These are actual controls in phase.sbas and atmosphere.kriging_workflow.
+runtime_tuning:
+  snaphu_workers: null             # auto | positive integer; RAM guard remains active
+  grid_ifg_batch: null
+  grid_window_batch: null
+  grid_fft_workers: null
+  grid_outer_workers: null
+  grid_cpu_fraction: null
+  grid_memory_fraction: null      # (0, 0.95]
+  sb_cov_chunk: null
+  sb_invert_chunk: null
+  scn_graph_solver: null          # auto | amg | jacobi
+  scn_exact_workers: null
+  scn_exact_chunk: null
+
+# Research workflows. Explicit physical inputs and references are mandatory.
+# NPZ inputs are relative to the template directory; output paths relative to
+# paths.work_dir. A null mandatory scientific parameter blocks execution.
+adaptive_resources:
+  cpu_threads: null                # available CPUs
+  work_mib: 1024                   # bounded working-array budget, not peak RSS
+
+control:
+  method: ols                      # ols | huber (requires NPZ parameter_scales)
+  input: null                      # NPZ: rows, cols, xy_m, quality, dates, ifg_pairs, design, candidates
+  output: research/control.h5
+  cell_m: null
+  reference_point_id: null         # zero-based
+  reference_epoch: null            # zero-based
+  min_coherence: null
+  neighbors: 6
+  per_cell: 4
+  max_arc_m: null                  # use original CLI default (no distance cap)
+  prior_weight: 0.05
+  huber_delta: 1.5
+  scratch_dir: null
+
+ds:
+  method: evd_ks                   # implemented: KS selection + EVD only
+  input: null                      # NPZ: rows, cols, dates; optional amplitude_scale
+  output: research/ds_linked.h5
+  phase_aligned: false             # explicitly confirm calibrated, phase-aligned RSLCs
+  max_ks: null                     # effect-size threshold, not a significance level
+  radius: 3
+  min_samples: 8
+  reference_epoch: null
+  tile_size: 128
+  backend: auto                    # auto | python | native (KS kernel)
+
+hybrid:
+  method: multi_anchor             # implemented: multi-control anchor method
+  input: null                      # NPZ: rows, cols, xy_m, dates, acquisition_design, candidates
+  output: research/hybrid.h5
+  same_geometry: false             # explicitly confirm same radar grid and phase preprocessing
+  xy_crs: null                     # projected metric CRS, e.g. 'EPSG:32650' where appropriate
+  phase_sign: null                 # -1 | 1 maps RSLC phase to GAMMA DIFF sign
+  max_anchor_distance_m: null
+  max_control_mismatch_rad: null
+  max_anchor_spread_rad: null
+  min_dominant_fraction: null
+  min_model_score: null
+  min_shp: 8
+  min_score_gap: 0
+  neighbors: 4
+  min_anchors: 2
+  wavelength_m: null               # optional LOS-equivalent conversion; not corrected displacement
+  phase_to_los_sign: null          # -1 | 1, must accompany wavelength_m

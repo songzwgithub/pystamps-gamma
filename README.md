@@ -770,3 +770,11 @@ the established SBAS production workflow. `v2-acceptance` compares existing
 engineering products and measured runtime/memory across versions. See
 [R10 workflow and validation](docs/V2_MIGRATION_R10.md) and
 [R08/R09 scientific interfaces](docs/V2_MIGRATION_R08_R09.md).
+
+## Configurable V2 application
+
+Generate a documented project template with `pystamps -g pystamps.yaml`.
+Use `pystamps process pystamps.yaml --plan`, `--show-config`, `--start`,
+`--end`, or `--dostep` for named processing steps. The template controls
+GAMMA preparation, StaMPS scientific settings, runtime resources and
+experimental control/DS/hybrid paths. See [V2 application](docs/V2_APPLICATION.md).

@@ -22,7 +22,9 @@ def register_adaptive_commands(subparsers):
     p.add_argument('--per-cell', type=int, default=4)
     p.add_argument('--max-arc-m', type=float, default=np.inf)
     p.add_argument('--prior-weight', type=float, default=0.05)
-    p.add_argument('--huber-delta', type=float, default=1.5, help='Used when NPZ includes parameter_scales')
+    p.add_argument('--huber-delta', type=float, default=1.5, help='Used for Huber parameter adjustment')
+    p.add_argument('--parameter-method', choices=('auto','ols','huber'), default='auto',
+                   help='auto: use Huber when NPZ provides parameter_scales; ols: ignore scales; huber: require scales')
     p.add_argument('--scratch-dir')
     p = subparsers.add_parser('ds-link', help='Experimental GAMMA RSLC neighborhood phase linking')
     p.add_argument('--gamma-root', required=True)
@@ -105,11 +107,15 @@ def run_adaptive_command(args):
             pairs=inp['ifg_pairs']
             if pairs.dtype.kind not in 'iu' or not np.array_equal(pairs,project.network.pairs):
                 raise ValueError('ifg_pairs must exactly match directed zero-based GAMMA network order')
+            method=getattr(args,'parameter_method','auto')
+            if method=='huber' and 'parameter_scales' not in inp:
+                raise ValueError('Huber parameter adjustment requires parameter_scales in the NPZ')
+            scales=inp['parameter_scales'] if method!='ols' and 'parameter_scales' in inp else None
             result=estimate_gamma_control_parameters(project,inp['rows'],inp['cols'],inp['xy_m'],inp['quality'],
                 inp['design'],inp['candidates'],cell_m=args.cell_m,reference_point_id=args.reference_point_id,
                 min_coherence=args.min_coherence,neighbors=args.neighbors,per_cell=args.per_cell,max_arc_m=args.max_arc_m,
                 budget=budget,scratch_dir=args.scratch_dir,reference_epoch=args.reference_epoch,prior_weight=args.prior_weight,
-                parameter_scales=inp['parameter_scales'] if 'parameter_scales' in inp else None,huber_delta=args.huber_delta)
+                parameter_scales=scales,huber_delta=args.huber_delta)
             output=_write_control(args.output,project,result,inp)
     print(f'[EXPERIMENTAL] {output}')
     return 0

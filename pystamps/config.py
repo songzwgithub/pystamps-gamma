@@ -8,6 +8,8 @@ from typing import Any
 
 import yaml
 
+from pystamps.workflow_settings import GammaPrepareConfig, PARAMETERS, TUNING, validate_settings
+
 
 _RUNTIME_BACKEND_ALIASES = {
     "auto": "auto",
@@ -442,6 +444,9 @@ class RunConfig:
     postprocess: PostprocessConfig = field(default_factory=PostprocessConfig)
     reference: ReferenceConfig = field(default_factory=ReferenceConfig)
     compat: CompatibilityConfig = field(default_factory=CompatibilityConfig)
+    gamma_prepare: GammaPrepareConfig = field(default_factory=GammaPrepareConfig)
+    stamps_parameters: dict[str, Any] = field(default_factory=dict)
+    runtime_tuning: dict[str, Any] = field(default_factory=dict)
 
 
 class ConfigError(ValueError):
@@ -548,6 +553,10 @@ def load_config(path: str | Path | None = None) -> RunConfig:
         if path is None
         else _load_raw(Path(path))
     )
+    return parse_run_config(raw)
+
+
+def parse_run_config(raw: dict[str, Any]) -> RunConfig:
     runtime_payload = _as_dict(raw, "runtime")
     runtime_norm = dict(runtime_payload)
     if "backend" in runtime_norm:
@@ -612,6 +621,11 @@ def load_config(path: str | Path | None = None) -> RunConfig:
     postprocess = PostprocessConfig(**_as_dict(raw, "postprocess"))
     reference = ReferenceConfig(**_as_dict(raw, "reference"))
     compat = CompatibilityConfig(**_as_dict(raw, "compat"))
+    gamma_prepare = GammaPrepareConfig(**_as_dict(raw, "gamma_prepare"))
+    stamps_parameters = validate_settings(_as_dict(raw, "stamps_parameters"), PARAMETERS, "stamps_parameters")
+    runtime_tuning = validate_settings(_as_dict(raw, "runtime_tuning"), TUNING, "runtime_tuning")
+    if stamps_parameters.get("scn_kriging_flag") == "y" and (gacos.enabled or post_unwrap_deramp.enabled):
+        raise ConfigError("StaMPS parity kriging requires GACOS and post_unwrap_deramp disabled")
     return RunConfig(ifg_selection=ifg_selection, 
         runtime=runtime,
         tolerance=tolerance,
@@ -621,4 +635,7 @@ def load_config(path: str | Path | None = None) -> RunConfig:
         postprocess=postprocess,
         reference=reference,
         compat=compat,
+        gamma_prepare=gamma_prepare,
+        stamps_parameters=stamps_parameters,
+        runtime_tuning=runtime_tuning,
     )

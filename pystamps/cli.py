@@ -203,6 +203,8 @@ def _parse_args() -> argparse.Namespace:
     register_adaptive_commands(subparsers)
     from pystamps.workflows.final_cli import register_final_commands
     register_final_commands(subparsers)
+    from pystamps.workflows.application import register_application_commands
+    register_application_commands(subparsers)
 
     return parser.parse_args()
 
@@ -436,7 +438,20 @@ def _cmd_run(args: argparse.Namespace, run_config: RunConfig) -> int:
         dry_run=args.dry_run,
     )
 
+    from pystamps.workflow_settings import (
+        apply_stamps_parameters, execution_environment, check_pending_parameters,
+        pending_parameter_step, advance_pending_parameters,
+    )
+    requested_parameters = any(v is not None for v in run_config.stamps_parameters.values())
+    if requested_parameters or pending_parameter_step(context.dataset_root) is not None:
+        if backend == "native" or not run_config.runtime.validate_stage_provenance:
+            raise SystemExit("Config error: managed StaMPS parameter overrides require Python orchestration and validate_stage_provenance=true")
+    check_pending_parameters(context.dataset_root, args.start_step, args.end_step)
+    os.environ.update(execution_environment(run_config.runtime_tuning))
     ensure_stage1_dataset(context)
+    apply_stamps_parameters(context.dataset_root, run_config.stamps_parameters,
+        args.start_step, dry_run=args.dry_run, gacos_enabled=run_config.gacos.enabled,
+        deramp_enabled=run_config.post_unwrap_deramp.enabled)
 
     if backend == "native":
         payload = _run_native_pipeline(
@@ -472,6 +487,8 @@ def _cmd_run(args: argparse.Namespace, run_config: RunConfig) -> int:
     ]
     print(json.dumps(payload, indent=2))
 
+    if not args.dry_run and not report.failures:
+        advance_pending_parameters(context.dataset_root, args.start_step, args.end_step)
     return 1 if report.failures else 0
 
 
@@ -555,6 +572,13 @@ def main() -> int:
             "Use 'pystamps -g' to generate ./pystamps.yaml "
             "or run 'pystamps run'."
         )
+
+    if args.command == "process":
+        from pystamps.workflows.application import run_application_command
+        try:
+            return run_application_command(args)
+        except (ValueError, TypeError, OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+            raise SystemExit(f"Application error: {exc}") from exc
 
     if args.command in {"hybrid-fuse", "v2-acceptance"}:
         from pystamps.workflows.final_cli import run_final_command
