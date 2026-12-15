@@ -199,6 +199,9 @@ def _parse_args() -> argparse.Namespace:
         help="Describe registered kernel backends and current backend coverage",
     )
 
+    from pystamps.workflows.adaptive_cli import register_adaptive_commands
+    register_adaptive_commands(subparsers)
+
     return parser.parse_args()
 
 
@@ -550,6 +553,10 @@ def main() -> int:
             "Use 'pystamps -g' to generate ./pystamps.yaml "
             "or run 'pystamps run'."
         )
+
+    if args.command in {"control-estimate", "ds-link"}:
+        from pystamps.workflows.adaptive_cli import run_adaptive_command
+        return run_adaptive_command(args)
 
     from pystamps.workflows.catalog import resolve_steps, select_tasks
     try:

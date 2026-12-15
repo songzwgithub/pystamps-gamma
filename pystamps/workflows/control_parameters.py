@@ -1,8 +1,8 @@
 """Experimental DePSI-inspired control-parameter estimation on GAMMA DIFF.
 
-This is not a displacement time-series or integer ambiguity solution. The
-caller supplies projected coordinates, quality, physical phase design,
-candidate grid and a reference. Raw source phase sign is preserved.
+The caller supplies projected coordinates, quality, physical phase design,
+candidate grid and references. Optional prior-constrained integer adjustment
+and temporal inversion yield source-phase time series, not displacement.
 """
 from __future__ import annotations
 from dataclasses import dataclass
@@ -12,6 +12,7 @@ import tempfile
 import numpy as np
 from pystamps.network.control import ControlNetwork, build_control_network
 from pystamps.network.adjustment import NetworkSolution, adjust_network
+from pystamps.network.ambiguity import AmbiguitySolution, resolve_arc_ambiguities
 from pystamps.phase.arc_estimation import ArcSearchResult, search_arc_parameters
 from pystamps.runtime.resources import ResourceBudget
 
@@ -22,12 +23,16 @@ class ControlParameterResult:
     accepted_arcs: np.ndarray
     adjustment: NetworkSolution
     reference_point_id: int
+    phase_adjustment: AmbiguitySolution | None = None
+    acquisition_adjustment: NetworkSolution | None = None
+    reference_epoch: int | None = None
 
 def estimate_gamma_control_parameters(project, radar_rows, radar_cols, xy_m, quality,
                                       design, candidates, *, cell_m,
                                       reference_point_id, min_coherence,
                                       per_cell=4, min_quality=0.0, neighbors=6,
-                                      max_arc_m=np.inf, budget=None, scratch_dir=None):
+                                      max_arc_m=np.inf, budget=None, scratch_dir=None,
+                                      reference_epoch=None, prior_weight=0.05):
     """Sample only control points; keep arc phase observations on scratch disk.
 
     Design rows must align exactly to project.network.pairs. Parameters
@@ -77,9 +82,29 @@ def estimate_gamma_control_parameters(project, radar_rows, radar_cols, xy_m, qua
                     arcs[a:b,j]=np.angle(z[v[a:b]]*z[u[a:b]].conj())
             arcs.flush()
             estimates=search_arc_parameters(arcs,A,candidates,budget=budget)
+            accepted=estimates.coherence>=min_coherence
+            m_ok=int(accepted.sum())
+            if m_ok<len(ids)-1: raise ValueError('too few accepted control arcs')
+            phase_solution=None; acquisition_solution=None
+            if reference_epoch is not None:
+                n_epoch=len(project.network.acquisitions.dates)
+                if not 0<=reference_epoch<n_epoch: raise ValueError('invalid temporal reference')
+                # Explicit output and dense-array budget before materialization.
+                reserve=12*m_ok*t+24*len(ids)*t+8*len(ids)*n_epoch+128*(m_ok+len(ids)+n_epoch)
+                if reserve>=budget.work_bytes:
+                    raise MemoryError('control phase product exceeds budget; reduce control density or epoch span')
+                prior=estimates.parameters[accepted]@A.T+estimates.offset_rad[accepted,None]
+                independent=arcs[accepted]
+                sub=ResourceBudget(budget.cpu_threads,budget.work_bytes-reserve)
+                phase_solution=resolve_arc_ambiguities(len(ids),net.edges[accepted],independent,prior,
+                    reference=int(refs[0]),prior_weight=prior_weight,budget=sub)
+                del prior,independent
+                acquisition_solution=adjust_network(n_epoch,project.network.pairs,phase_solution.node_phase_rad.T,
+                    reference=reference_epoch)
         finally:
             del arcs
     accepted=estimates.coherence>=min_coherence
     if np.count_nonzero(accepted)<len(ids)-1: raise ValueError('too few accepted control arcs')
     solution=adjust_network(len(ids),net.edges[accepted],estimates.parameters[accepted],reference=int(refs[0]))
-    return ControlParameterResult(net,estimates,accepted,solution,int(reference_point_id))
+    return ControlParameterResult(net,estimates,accepted,solution,int(reference_point_id),
+                                  phase_solution,acquisition_solution,reference_epoch)
