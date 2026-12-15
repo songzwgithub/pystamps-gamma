@@ -45,7 +45,7 @@ PROFILES = {'stamps-sbas': STAMPS, 'adaptive-psi': (CONTROL,),
 DEPS = {CONTROL: (), DS: (), FUSE: (CONTROL, DS), GEODETIC: (), NETWORK: (GEODETIC,), APS: (NETWORK,), SUPPORT: (), DENSIFY: (NETWORK, APS, SUPPORT)}
 SECTIONS = {CONTROL:'control', DS:'ds', FUSE:'hybrid', GEODETIC:'geodetic', NETWORK:'network_adjustment', APS:'geodetic_aps', SUPPORT:'ds_support', DENSIFY:'geodetic_densification'}
 COMMANDS = {CONTROL:'control-estimate', DS:'ds-link', FUSE:'hybrid-fuse', GEODETIC:'geodetic-arcs', NETWORK:'geodetic-network', APS:'geodetic-aps', SUPPORT:'geodetic-support', DENSIFY:'geodetic-densify'}
-METHODS = {CONTROL:('ols','huber'), DS:('evd_ks','emi_ks'), FUSE:('multi_anchor',), GEODETIC:('periodogram_gls',), NETWORK:('integer_consensus_gls',), APS:('local_differential_kriging',), SUPPORT:('footprint_emi_ks','footprint_evd_ks'), DENSIFY:('integer_consensus_gls',)}
+METHODS = {CONTROL:('ols','huber'), DS:('evd_ks','emi_ks'), FUSE:('multi_anchor',), GEODETIC:('periodogram_gls',), NETWORK:('integer_consensus_gls',), APS:('local_differential_kriging',), SUPPORT:('footprint_emi_ks','footprint_evd_ks','footprint_emi_full','footprint_evd_full'), DENSIFY:('integer_consensus_gls',)}
 # CLI option names map one-to-one to actual argparse options. The method is
 # handled separately; there are no inert algorithm switches.
 TASK_OPTIONS = {
@@ -189,6 +189,7 @@ def task_output(raw, task, work):
 
 def _required_options(task,opts):
     extra=('linked_epoch_sigma_rad',) if task==DENSIFY and opts.get('ds_observation')=='linked' else ()
+    if task==SUPPORT and opts.get('method','').endswith('_ks'): extra=('max_ks',)
     return (*REQUIRED[task],*extra)
 
 
@@ -212,7 +213,10 @@ def task_args(raw,task,base,work,data):
     if task==DS:
         args.extend(('--estimator', 'emi' if opts['method']=='emi_ks' else 'evd'))
     if task==SUPPORT:
-        args.extend(('--estimator','emi' if opts['method']=='footprint_emi_ks' else 'evd'))
+        _,estimator,selection=opts['method'].split('_')
+        if selection=='full' and opts.get('max_ks') is not None:
+            raise ValueError('full footprint method requires ds_support.max_ks: null')
+        args.extend(('--estimator',estimator,'--support-selection',selection))
     if task==DENSIFY:
         for dep,flag in ((APS,'--aps'),(SUPPORT,'--support')):
             p=task_output(raw,dep,work)

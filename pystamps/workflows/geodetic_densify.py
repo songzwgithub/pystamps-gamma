@@ -66,6 +66,9 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
             if c.attrs[key]!=a.attrs[key]: raise ValueError(f'network/APS {key} mismatch')
         for key in ('range_looks','azimuth_looks','rslc_shape','ifg_shape'):
             if not np.array_equal(c.attrs[key],d.attrs[key]): raise ValueError(f'{key} mismatch')
+        support_selection=d.attrs.get('support_selection','ks')
+        if support_selection not in ('ks','full'): raise ValueError('unknown support selection')
+        support_code=2 if support_selection=='full' else (3 if d.attrs.get('shp_max_ks',np.nan)==1 else 1)
         source_signature=gamma_metadata_signature(project)
         if not bool(d.attrs.get('phase_aligned',False)) or d.attrs.get('source_metadata_signature')!=source_signature: raise ValueError('aligned support from the unchanged GAMMA source required')
         nr=c['point_ids'].shape[0]; n=d['radar_rows'].shape[0]; ref_epoch=int(c.attrs['reference_epoch']); rh=float(c.attrs['reference_height_m'])
@@ -151,6 +154,12 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
                     from dataclasses import asdict
                     for key,value in asdict(config).items(): f.attrs[key]=value
                     for key,value in {'dates':dates.astype('S10'),'ifg_pairs':pairs,'model_names':np.asarray(names,dtype='S40'),'model_design':A,'radar_rows':np.r_[pr,rows],'radar_cols':np.r_[pc,cols],'xy_m':np.vstack((pxy,xy)),'source_type':np.r_[np.zeros(nr,'u1'),np.ones(n,'u1')],'source_index':np.r_[ids,np.arange(n)],'point_variance_scale':np.r_[cvs,dvs],'control_model_flag':flag,'ds_support_status':d['support_status'][:]}.items(): f.create_dataset(key,data=value)
+                    f.attrs['support_selection']=support_selection
+                    f.attrs['source_type_codes']='0: original control; 1: densification target (legacy compatibility; see point_support_type)'
+                    f.attrs['point_support_type_codes']='0: original control; 1: KS-screened footprint; 2: complete coherent multilook footprint (not SHP); 3: legacy KS=1 unfiltered footprint (not SHP)'
+                    f.create_dataset('point_support_type',data=np.r_[np.zeros(nr,'u1'),np.full(n,support_code,'u1')])
+                    if support_code!=1:
+                        f.attrs['phase_method']=f.attrs['phase_method'].replace('DS linked phase','Support-linked phase')
                     f.attrs['ds_observation']=ds_observation
                     f.attrs['max_linked_geometry_error_rad']=max_linked_geometry_error_rad
                     if linked_model is not None:
@@ -242,6 +251,10 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
                             if good.sum()<max(apscfg.min_observations,A.shape[1]+1) or np.linalg.matrix_rank(A[good])!=A.shape[1]: los[nr+i]=np.nan; continue
                             p=np.linalg.lstsq(A[good],y[j,good],rcond=None)[0]; final[nr+i]=p; rms[nr+i]=np.sqrt(np.mean((y[j,good]-A[good]@p)**2)); stat[nr+i]=0; accepted+=1
                     f.attrs['control_count']=nr; f.attrs['ds_target_count']=n; f.attrs['ds_accepted_count']=accepted
+                    f.attrs['densified_accepted_count']=accepted
+                    f.attrs['ks_screened_accepted_count']=accepted if support_code==1 else 0
+                    f.attrs['full_multilook_accepted_count']=accepted if support_code==2 else 0
+                    f.attrs['legacy_unfiltered_accepted_count']=accepted if support_code==3 else 0
                 if gamma_metadata_signature(project)!=source_signature: raise RuntimeError('GAMMA source metadata changed during densification')
                 os.link(tmp,out)
             finally: tmp.unlink(missing_ok=True)

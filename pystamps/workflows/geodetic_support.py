@@ -10,13 +10,14 @@ from pystamps.runtime.resources import ResourceBudget
 from pystamps.runtime.parallel import plan_parallel, ParallelTasks
 from pystamps.io.gamma.source_identity import gamma_metadata_signature
 from pystamps.estimation.stochastic import point_variance_scales
-from pystamps.scatterers.multilook_support import link_footprint,directed_linked_ifgs,support_agreement
+from pystamps.scatterers.multilook_support import link_footprint,directed_linked_ifgs,support_agreement,validate_support_selection
 
 
 def prepare_ds_support(project,rows,cols,xy_m,output,*,xy_crs,range_looks,azimuth_looks,
-        reference_epoch,phase_aligned,phase_sign,max_ks,max_mismatch_rad,min_match_fraction=0.75,
+        reference_epoch,phase_aligned,phase_sign,max_ks=None,max_mismatch_rad,min_match_fraction=0.75,
         min_samples=8,min_support_fraction=0.5,min_model_score=0.7,estimator='emi',
-        emi_regularization=0.1,backend='auto',tile_size=32,amplitude_scale=None,budget=None,point_variance_scale=None,parallel_backend="auto"):
+        emi_regularization=0.1,backend='auto',tile_size=32,amplitude_scale=None,budget=None,point_variance_scale=None,parallel_backend="auto",support_selection="ks"):
+    validate_support_selection(support_selection,max_ks)
     budget=budget or ResourceBudget.detect(work_bytes=1024**3)
     rows=np.asarray(rows); cols=np.asarray(cols); xy=np.asarray(xy_m,dtype=float)
     n=len(rows); variance_scales=point_variance_scales(point_variance_scale,n); dates=project.network.acquisitions.dates; pairs=project.network.pairs; t=len(dates); m=len(pairs)
@@ -26,7 +27,7 @@ def prepare_ds_support(project,rows,cols,xy_m,output,*,xy_crs,range_looks,azimut
         raise ValueError('unique finite target coordinates required')
     if not 0<=reference_epoch<t or not 0<min_match_fraction<=1 or not 0<max_mismatch_rad<np.pi or not -1<=min_model_score<=1 or tile_size<1:
         raise ValueError('invalid support reference or thresholds')
-    if estimator not in ('emi','evd') or backend not in ('auto','python','native') or not 0<=emi_regularization<1 or not 0<=max_ks<=1 or not 0<min_support_fraction<=1 or min_samples<2 or min_samples>range_looks*azimuth_looks:
+    if estimator not in ('emi','evd') or backend not in ('auto','python','native') or not 0<=emi_regularization<1 or not 0<min_support_fraction<=1 or min_samples<2 or min_samples>range_looks*azimuth_looks:
         raise ValueError('invalid footprint estimator or SHP settings')
     source_signature=gamma_metadata_signature(project)
     readers=[project.rslc(i) for i in range(t)]; diffs=[project.interferogram(i) for i in range(m)]
@@ -62,17 +63,20 @@ def prepare_ds_support(project,rows,cols,xy_m,output,*,xy_crs,range_looks,azimut
             f.attrs.update(schema='pystamps.geodetic_support.v1',status='linked_phase_and_diff_screening_only',
                 xy_crs=xy_crs,reference_epoch=reference_epoch,phase_sign=phase_sign,phase_aligned=True,source_metadata_signature=source_signature,
                 rslc_shape=grid.slc_shape,ifg_shape=grid.ifg_shape,range_looks=range_looks,azimuth_looks=azimuth_looks,
-                estimator=estimator,emi_regularization=emi_regularization,shp_max_ks=max_ks,min_samples=min_samples,
+                estimator=estimator,emi_regularization=emi_regularization,shp_max_ks=np.nan if support_selection=="full" else max_ks,min_samples=min_samples,
                 min_support_fraction=min_support_fraction,min_model_score=min_model_score,max_mismatch_rad=max_mismatch_rad,
                 min_match_fraction=min_match_fraction,source_phase_orientation='sign * angle(S_slave conj(S_master))',
-                support_definition='complete multilook RSLC cell; central pixel is SHP amplitude reference only; no interpolation',
-                status_codes='0: accepted; 1: insufficient SHP; 2: degenerate linking; 3: low link model score; 4: DIFF mismatch or insufficient matched observations')
+                support_selection=support_selection,
+                support_definition=('complete multilook RSLC cell; all samples required; no SHP selection or interpolation' if support_selection=='full' else 'multilook RSLC cell; central pixel is SHP amplitude reference only; no interpolation'),
+                homogeneity_interpretation=('not tested; complete coherent multilook support' if support_selection=='full' else ('unfiltered legacy KS mode; no homogeneity claim' if max_ks==1 else 'KS effect-size screen; not calibrated significance')),
+                shp_count_interpretation='-1: not applicable in full support mode; otherwise legacy selected-sample count',
+                status_codes='0: accepted; 1: insufficient or incomplete support; 2: degenerate linking; 3: low link model score; 4: DIFF mismatch or insufficient matched observations')
             for k,v in {'dates':dates.astype('S10'),'ifg_pairs':pairs,'radar_rows':rows,'radar_cols':cols,'xy_m':xy,'amplitude_scale':scales,'point_variance_scale':variance_scales}.items(): f.create_dataset(k,data=v)
             def ds(k,shape,dtype,fill): return f.create_dataset(k,shape=shape,dtype=dtype,chunks=(min(n,128),*shape[1:]),fillvalue=fill)
             ph=ds('linked_phasor',(n,t),'c8',np.complex64(np.nan+1j*np.nan)); raw=ds('diff_wrapped_rad',(n,m),'f8',np.nan)
             linked=ds('linked_ifg_rad',(n,m),'f8',np.nan); matched=ds('matched_ifg',(n,m),'bool',False)
             mismatch=ds('diff_link_mismatch_rad',(n,m),'f8',np.nan)
-            sc=ds('shp_count',(n,),'i4',0); model=ds('phase_model_score',(n,),'f8',np.nan)
+            sc=ds('shp_count',(n,),'i4',-1 if support_selection=='full' else 0); sample_count=ds('support_sample_count',(n,),'i4',0); model=ds('phase_model_score',(n,),'f8',np.nan)
             frac=ds('dominant_fraction',(n,),'f8',np.nan); st=ds('support_status',(n,),'u1',255)
             counts=ds('matched_ifg_count',(n,),'i4',0)
             accepted=0
@@ -91,14 +95,14 @@ def prepare_ds_support(project,rows,cols,xy_m,output,*,xy_crs,range_looks,azimut
                     rr=(int(rows[i])-r0)*azimuth_looks; cc=(int(cols[i])-c0)*range_looks
                     return link_footprint(stack[rr:rr+azimuth_looks,cc:cc+range_looks],reference=reference_epoch,
                         max_ks=max_ks,min_samples=min_samples,min_support_fraction=min_support_fraction,estimator=estimator,
-                        regularization=emi_regularization,backend=backend,budget=sub)
+                        regularization=emi_regularization,backend=backend,budget=sub,support_selection=support_selection)
                 for k,result in enumerate(tasks.map(link_one,ids)):
                     z[k]=result.phasor; cs[k]=result.shp_count; ms[k]=result.model_score; fs[k]=result.dominant_fraction; codes[k]=result.status
                 li=directed_linked_ifgs(z,pairs,sign=phase_sign); good,delta=support_agreement(y,li,max_mismatch_rad=max_mismatch_rad)
                 num=good.sum(axis=1); codes[(codes==0)&(~np.isfinite(ms)|(ms<min_model_score))]=3
                 codes[(codes==0)&(num/m<min_match_fraction)]=4; good[codes!=0]=False
                 ph[ids]=z; raw[ids]=y; linked[ids]=li; matched[ids]=good; mismatch[ids]=delta
-                sc[ids]=cs; model[ids]=ms; frac[ids]=fs; st[ids]=codes; counts[ids]=num
+                sample_count[ids]=cs; sc[ids]=-1 if support_selection=='full' else cs; model[ids]=ms; frac[ids]=fs; st[ids]=codes; counts[ids]=num
                 accepted+=int(np.sum(codes==0))
                 if a==0 or b==n: print(f'[DS_SUPPORT] {b}/{n} cells, {accepted} accepted',flush=True)
             f.attrs['accepted_count']=accepted

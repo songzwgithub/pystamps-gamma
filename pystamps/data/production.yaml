@@ -522,7 +522,7 @@ geodetic_aps:
 # optional amplitude_scale. Source RSLC phase corrections and sign must be verified.
 ds_support:
   parallel_backend: auto  # serial | threads | auto
-  method: footprint_emi_ks         # footprint_emi_ks | footprint_evd_ks
+  method: footprint_emi_ks         # footprint_emi_ks | footprint_evd_ks | footprint_emi_full | footprint_evd_full
   input: null
   output: research/geodetic_support.h5
   xy_crs: null
@@ -531,7 +531,7 @@ ds_support:
   reference_epoch: null
   phase_aligned: false             # explicit common deterministic phase correction
   phase_sign: null                 # +1 or -1 maps S_slave conj(S_master) to DIFF
-  max_ks: null
+  max_ks: null                    # required for KS; null for full (not SHP)
   max_mismatch_rad: null           # less than pi; per-IFG DIFF/link disagreement limit
   min_match_fraction: 0.75         # fraction of all IFGs
   min_samples: 8

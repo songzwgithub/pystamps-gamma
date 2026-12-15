@@ -5,7 +5,7 @@ from pystamps.phase.geodetic_arc import ArcFitConfig
 from pystamps.runtime.resources import ResourceBudget
 
 SUPPORT_OPTIONS=('xy_crs','range_looks','azimuth_looks','reference_epoch','phase_aligned','phase_sign','max_ks','max_mismatch_rad','min_match_fraction','min_samples','min_support_fraction','min_model_score','emi_regularization','backend','tile_size','parallel_backend')
-SUPPORT_REQUIRED=('xy_crs','range_looks','azimuth_looks','reference_epoch','phase_aligned','phase_sign','max_ks','max_mismatch_rad')
+SUPPORT_REQUIRED=('xy_crs','range_looks','azimuth_looks','reference_epoch','phase_aligned','phase_sign','max_mismatch_rad')
 FIT_OPTIONS=tuple(f.name for f in fields(ArcFitConfig) if f.name!='max_geometry_error_rad')
 DENSIFY_OPTIONS=('max_anchor_distance_m','neighbors','min_anchors','min_consensus_fraction','min_temporal_redundancy','max_temporal_rms_rad','max_fit_rms_rad','anchor_policy','scratch_dir','temporal_qc','temporal_alpha','temporal_max_cycles','temporal_min_gap','temporal_max_errors','temporal_max_hypotheses','temporal_integer_kernel','ds_observation','linked_epoch_sigma_rad','max_linked_geometry_error_rad','parallel_backend',*FIT_OPTIONS)
 DENSIFY_REQUIRED=('max_anchor_distance_m',*(f.name for f in fields(ArcFitConfig) if f.default is MISSING))
@@ -17,7 +17,9 @@ def register_densify_commands(subparsers):
     for key in ('range-looks','azimuth-looks','reference-epoch'): p.add_argument('--'+key,type=int,required=True)
     p.add_argument('--phase-aligned',action='store_true',required=True)
     p.add_argument('--phase-sign',type=int,choices=(-1,1),required=True)
-    for key in ('max-ks','max-mismatch-rad'): p.add_argument('--'+key,type=float,required=True)
+    p.add_argument('--max-ks',type=float)
+    p.add_argument('--max-mismatch-rad',type=float,required=True)
+    p.add_argument('--support-selection',choices=('ks','full'),default='ks')
     p.add_argument('--min-match-fraction',type=float,default=.75); p.add_argument('--min-samples',type=int,default=8)
     p.add_argument('--min-support-fraction',type=float,default=.5); p.add_argument('--min-model-score',type=float,default=.7)
     p.add_argument('--estimator',choices=('emi','evd'),default='emi'); p.add_argument('--emi-regularization',type=float,default=.1)
@@ -53,7 +55,7 @@ def run_densify_command(args):
         with np.load(args.input,allow_pickle=False) as inp:
             if not np.array_equal(inp['dates'].astype('datetime64[D]'),project.network.acquisitions.dates) or inp['ifg_pairs'].dtype.kind not in 'iu' or not np.array_equal(inp['ifg_pairs'],project.network.pairs): raise ValueError('input acquisition and directed IFG order must match GAMMA')
             out=prepare_ds_support(project,inp['rows'],inp['cols'],inp['xy_m'],args.output,
-                budget=budget,estimator=args.estimator,amplitude_scale=inp['amplitude_scale'] if 'amplitude_scale' in inp else None,
+                budget=budget,estimator=args.estimator,support_selection=args.support_selection,amplitude_scale=inp['amplitude_scale'] if 'amplitude_scale' in inp else None,
                 point_variance_scale=inp['point_variance_scale'] if 'point_variance_scale' in inp else None,
                 **{k:getattr(args,k) for k in SUPPORT_OPTIONS})
     elif args.command=='geodetic-densify':
