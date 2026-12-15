@@ -58,3 +58,20 @@ class MaskWhitening:
 
 def whiten(L,A):
     return solve_triangular(L,A,lower=True,check_finite=False)
+
+
+def point_variance_scales(values,n):
+    """Calibrated positive variance multipliers, aligned to the point axis."""
+    v=np.ones(n,dtype=float) if values is None else np.asarray(values,dtype=float)
+    if v.shape!=(n,) or not np.isfinite(v).all() or np.any(v<=0): raise ValueError('positive point variance scales required')
+    return v
+
+
+class ScaledWhitening:
+    """Reuse a base covariance factor for a positive scalar multiple."""
+    def __init__(self,base,variance_scale):
+        if not np.isfinite(variance_scale) or variance_scale<=0: raise ValueError('invalid variance scale')
+        self.base=base; self.scale=float(variance_scale)
+    def factor(self,valid):
+        L,w=self.base.factor(valid)
+        return (L if self.scale==1. else L*np.sqrt(self.scale)),w

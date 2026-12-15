@@ -33,7 +33,7 @@ def register_geodetic_commands(subparsers):
     p.add_argument('--scratch-dir'); p.add_argument('--cpu-threads',type=int); p.add_argument('--work-mib',type=int,default=1024)
     from dataclasses import MISSING
     for f in fields(ArcFitConfig):
-        kw={'type':int if f.name in ('min_observations','max_seeds','max_iterations','max_grid_candidates') else float}
+        kw={'choices':('local','strict')} if f.name=='search_policy' else {'type':int if f.name in ('min_observations','max_seeds','max_iterations','max_grid_candidates') else float}
         if f.default is MISSING: kw['required']=True
         else: kw['default']=f.default
         p.add_argument('--'+f.name.replace('_','-'),**kw)
@@ -59,6 +59,7 @@ def run_geodetic_command(args):
         # Optional calibrated vectors override the scalar settings; exact axes validated.
         for k in ('epoch_sigma_rad','ifg_sigma_rad'):
             if k in inp: options[k]=inp[k]
+        if "point_variance_scale" in inp: options["point_variance_scale"]=inp["point_variance_scale"]
         output=estimate_gamma_geodetic_arcs(project,inp['rows'],inp['cols'],inp['xy_m'],quality,args.output,
                  config=cfg,budget=budget,**options)
     print(f'[ARC_ESTIMATION_ONLY] {output}')

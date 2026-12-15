@@ -1,7 +1,7 @@
 """Exact endpoint physical GLS with shared spatial-reference noise.
 
-For fixed integers and independent equal point-noise covariance Q, spatial
-relative observations have covariance delta_ij Q + Q, with missing masks.
+For fixed integers and independent point noises with covariance s_i Q,
+relative observations have covariance delta_ij s_i Q + s_ref Q, with missing masks.
 Eliminate each point's two parameters, solve a small epoch-domain Schur
 system for the common reference noise, and back-substitute. No dense
 (point*IFG)^2 matrix or independent-arc covariance fiction.
@@ -30,14 +30,16 @@ def _factor(Q):
 
 
 def joint_physical_gls(relative, height, velocity, Q, *, reference, reference_height_m,
-                       min_observations=8, max_condition=1e4, cache_masks=4):
+                       min_observations=8, max_condition=1e4, cache_masks=4, point_variance_scale=None):
     n,t=relative.shape; Q=np.asarray(Q,dtype=float); v=np.asarray(velocity,dtype=float)
     if height.shape!=(n,t) or Q.shape!=(t,t) or v.shape!=(t,) or not np.isfinite(Q).all() or not np.allclose(Q,Q.T) or not np.isfinite(v).all() or not 0<=reference<n or not np.isfinite(reference_height_m):
         raise ValueError('invalid physical network arrays or datum')
     if min_observations<3 or max_condition<=1 or cache_masks<1: raise ValueError('invalid fit controls')
     hr=np.asarray(height[reference],dtype=float)
     if not np.isfinite(hr).all(): raise ValueError('reference height coefficients missing')
-    invQ=cho_solve(_factor(Q),np.eye(t)); S=invQ.copy(); rhs=np.zeros(t)
+    from pystamps.estimation.stochastic import point_variance_scales
+    vs=point_variance_scales(point_variance_scale,n); sr=vs[reference]
+    invQ=cho_solve(_factor(Q),np.eye(t))/sr; S=invQ.copy(); rhs=np.zeros(t)
     cache=OrderedDict(); params=np.full((n,2),np.nan); cov=np.full((n,2,2),np.nan)
     marginal=np.full(n,np.nan); pval=marginal.copy(); dof=np.zeros(n,dtype=np.int32)
     def terms(i):
@@ -52,6 +54,7 @@ def joint_physical_gls(relative, height, velocity, Q, *, reference, reference_he
             W=cho_solve(_factor(Q[np.ix_(ix,ix)]),np.eye(len(ix)))
             cache[key]=W
             if len(cache)>cache_masks: cache.popitem(last=False)
+        W=W/vs[i]
         WA=W@A; N=A.T@WA; scale=np.sqrt(np.maximum(np.diag(N),0))
         if np.any(scale<=np.finfo(float).tiny): return None
         Ns=N/scale[:,None]/scale[None,:]
@@ -68,7 +71,7 @@ def joint_physical_gls(relative, height, velocity, Q, *, reference, reference_he
         ix,A,y,W,WA,C,G=d
         P=W-WA@G; P=(P+P.T)/2
         S[np.ix_(ix,ix)]+=P; rhs[ix]-=P@y
-        r=y-A@(G@y); marginal[i]=float(r@W@r/2); dof[i]=len(ix)-2
+        r=y-A@(G@y); marginal[i]=float(r@W@r*vs[i]/(vs[i]+sr)); dof[i]=len(ix)-2
         pval[i]=chi2.sf(marginal[i],dof[i]); total_dof+=dof[i]
     if total_dof==0: raise ValueError('no estimable nonreference points after integer synchronization')
     fac=_factor((S+S.T)/2); ref_noise=cho_solve(fac,rhs); Sinv=cho_solve(fac,np.eye(t))
@@ -118,12 +121,13 @@ class TemporalProjector:
         return out,residual,len(use)-len(keep)
 
 
-    def conditional_variance(self,y,height,velocity,parameter_covariance,*,spatial_reference=False):
+    def conditional_variance(self,y,height,velocity,parameter_covariance,*,spatial_reference=False,covariance_scale=1.):
         """Use the same reference-connected GLS projection and fixed-integer BLUE covariance."""
         from pystamps.estimation.phase_uncertainty import propagated_phase_diagonal
         y=np.asarray(y,dtype=float); h=np.asarray(height,dtype=float); v=np.asarray(velocity,dtype=float)
         if y.shape!=(len(self.e),) or h.shape!=y.shape or v.shape!=y.shape:
             raise ValueError('invalid phase uncertainty axes')
+        if not np.isfinite(covariance_scale) or covariance_scale<=0: raise ValueError("invalid temporal covariance scale")
         key=np.flatnonzero(np.isfinite(y)).tobytes()
         if key not in self.cache: self.solve(y)
         value=self.cache[key]
@@ -133,7 +137,7 @@ class TemporalProjector:
         if spatial_reference:
             out[keep]=0.
         else:
-            out[keep]=propagated_phase_diagonal(P,base,h[use],v[use],parameter_covariance)
+            out[keep]=propagated_phase_diagonal(P,base*covariance_scale,h[use],v[use],parameter_covariance)
         out[self.reference]=0.
         return out
 

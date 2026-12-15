@@ -461,6 +461,7 @@ geodetic:
   max_iterations: 12
   max_condition: 10000.0
   max_grid_candidates: 100000
+  search_policy: local           # local | strict (require all grid peaks tested and >=2 distinct solutions)
   scratch_dir: null
 
 # S02 consumes the S01 arc output, not another input NPZ.
@@ -473,6 +474,9 @@ network_adjustment:
   max_condition: 10000.0
   min_redundancy: 1
   max_tree_trials: 128
+  integer_solver: conflict_branch  # tree_exchange | conflict_branch
+  spatial_max_errors: 2           # bounded rejected arc count
+  spatial_max_states: 4096        # cap; reject rather than return partial optimum
   min_consensus_gap: 1
   bridge_policy: reject  # reject | allow; bridge-dependent integers cannot be checked by cycles
   alpha: 0.01            # diagnostic Bonferroni threshold, not calibrated post-selection MHT
@@ -482,6 +486,8 @@ network_adjustment:
   temporal_alpha: 0.01
   temporal_max_cycles: 2
   temporal_min_gap: 9.0
+  temporal_max_errors: 2         # 1 | 2; diagnostic only
+  temporal_max_hypotheses: 4000000 # reject/flag search cap
 
 # S03: consumes network_adjustment.output; no independent NPZ.
 # Specify calibrated spatial covariance in radians squared for relative APS.
@@ -549,9 +555,12 @@ geodetic_densification:
   max_iterations: 12
   max_condition: 10000.0
   max_grid_candidates: 100000
+  search_policy: local           # local | strict (require all grid peaks tested and >=2 distinct solutions)
   scratch_dir: null
   # S05 correlated temporal closure tests (no automatic integer modification).
   temporal_qc: diagnose          # off | diagnose | reject
   temporal_alpha: 0.01
   temporal_max_cycles: 2
   temporal_min_gap: 9.0
+  temporal_max_errors: 2         # 1 | 2; diagnostic only
+  temporal_max_hypotheses: 4000000 # reject/flag search cap

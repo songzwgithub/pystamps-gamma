@@ -8,16 +8,17 @@ from pystamps.core import RasterWindow
 from pystamps.io.gamma.geodetic_geometry import MultilookGrid
 from pystamps.runtime.resources import ResourceBudget
 from pystamps.io.gamma.source_identity import gamma_metadata_signature
+from pystamps.estimation.stochastic import point_variance_scales
 from pystamps.scatterers.multilook_support import link_footprint,directed_linked_ifgs,support_agreement
 
 
 def prepare_ds_support(project,rows,cols,xy_m,output,*,xy_crs,range_looks,azimuth_looks,
         reference_epoch,phase_aligned,phase_sign,max_ks,max_mismatch_rad,min_match_fraction=0.75,
         min_samples=8,min_support_fraction=0.5,min_model_score=0.7,estimator='emi',
-        emi_regularization=0.1,backend='auto',tile_size=32,amplitude_scale=None,budget=None):
+        emi_regularization=0.1,backend='auto',tile_size=32,amplitude_scale=None,budget=None,point_variance_scale=None):
     budget=budget or ResourceBudget.detect(work_bytes=1024**3)
     rows=np.asarray(rows); cols=np.asarray(cols); xy=np.asarray(xy_m,dtype=float)
-    n=len(rows); dates=project.network.acquisitions.dates; pairs=project.network.pairs; t=len(dates); m=len(pairs)
+    n=len(rows); variance_scales=point_variance_scales(point_variance_scale,n); dates=project.network.acquisitions.dates; pairs=project.network.pairs; t=len(dates); m=len(pairs)
     if phase_aligned is not True or phase_sign not in (-1,1) or not isinstance(xy_crs,str) or not xy_crs.strip():
         raise ValueError('explicit corrected RSLC, phase orientation and metric CRS required')
     if rows.shape!=(n,) or cols.shape!=(n,) or xy.shape!=(n,2) or not n or not np.isfinite(xy).all() or len(np.unique(xy,axis=0))!=n:
@@ -59,7 +60,7 @@ def prepare_ds_support(project,rows,cols,xy_m,output,*,xy_crs,range_looks,azimut
                 min_match_fraction=min_match_fraction,source_phase_orientation='sign * angle(S_slave conj(S_master))',
                 support_definition='complete multilook RSLC cell; central pixel is SHP amplitude reference only; no interpolation',
                 status_codes='0: accepted; 1: insufficient SHP; 2: degenerate linking; 3: low link model score; 4: DIFF mismatch or insufficient matched observations')
-            for k,v in {'dates':dates.astype('S10'),'ifg_pairs':pairs,'radar_rows':rows,'radar_cols':cols,'xy_m':xy,'amplitude_scale':scales}.items(): f.create_dataset(k,data=v)
+            for k,v in {'dates':dates.astype('S10'),'ifg_pairs':pairs,'radar_rows':rows,'radar_cols':cols,'xy_m':xy,'amplitude_scale':scales,'point_variance_scale':variance_scales}.items(): f.create_dataset(k,data=v)
             def ds(k,shape,dtype,fill): return f.create_dataset(k,shape=shape,dtype=dtype,chunks=(min(n,128),*shape[1:]),fillvalue=fill)
             ph=ds('linked_phasor',(n,t),'c8',np.complex64(np.nan+1j*np.nan)); raw=ds('diff_wrapped_rad',(n,m),'f8',np.nan)
             linked=ds('linked_ifg_rad',(n,m),'f8',np.nan); matched=ds('matched_ifg',(n,m),'bool',False)

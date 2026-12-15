@@ -13,7 +13,7 @@ import tempfile
 import h5py
 import numpy as np
 from pystamps.io.gamma.geodetic_geometry import GammaArcGeometry
-from pystamps.estimation.stochastic import ifg_covariance, MaskWhitening
+from pystamps.estimation.stochastic import ifg_covariance, MaskWhitening, ScaledWhitening, point_variance_scales
 from pystamps.phase.geodetic_arc import ArcFitConfig, fit_geodetic_arc, MISSING_INTEGER, STATUS
 from pystamps.network.control import build_control_network
 from pystamps.runtime.resources import ResourceBudget
@@ -24,10 +24,10 @@ def estimate_gamma_geodetic_arcs(project, rows, cols, xy_m, quality, output, *,
          topo_sign, los_sign, phase_geometry_confirmed, epoch_sigma_rad, ifg_sigma_rad,
          xy_crs, geometry_epoch=0, range_looks=None, azimuth_looks=None,
          neighbors=6, per_cell=4, min_quality=0., budget=None, scratch_dir=None,
-         epoch_valid=None, amplitude_break_count=None, quality_source="external"):
+         epoch_valid=None, amplitude_break_count=None, quality_source="external", point_variance_scale=None):
     budget=budget or ResourceBudget.detect(work_bytes=1024**3)
     rows=np.asarray(rows); cols=np.asarray(cols); xy=np.asarray(xy_m,dtype=float); quality=np.asarray(quality,dtype=float)
-    n=len(xy)
+    n=len(xy); variance_scales=point_variance_scales(point_variance_scale,n)
     if rows.shape!=(n,) or cols.shape!=(n,) or rows.dtype.kind not in 'iu' or cols.dtype.kind not in 'iu':
         raise ValueError('aligned integer multilook radar coordinates required')
     if not isinstance(xy_crs,str) or not xy_crs.strip(): raise ValueError('explicit projected metric coordinate system required')
@@ -48,7 +48,7 @@ def estimate_gamma_geodetic_arcs(project, rows, cols, xy_m, quality, output, *,
     # Build sparse graph once; S02 owns rejection/reconnection and final datum.
     net=build_control_network(xy,quality,cell_m=cell_m,per_cell=per_cell,min_quality=min_quality,
           neighbors=neighbors,max_arc_m=max_arc_m,budget=budget)
-    ids=net.point_ids; nr=len(ids); m=len(net.edges)
+    ids=net.point_ids; nr=len(ids); m=len(net.edges); vs=variance_scales[ids]
     if not np.any(ids==reference_point_id): raise ValueError('reference point not selected; adjust quality/cell selection')
     if m==0: raise ValueError('no arcs within declared radius')
     if len(np.unique(np.column_stack((rows[ids],cols[ids])),axis=0))!=nr:
@@ -95,7 +95,7 @@ def estimate_gamma_geodetic_arcs(project, rows, cols, xy_m, quality, output, *,
                         range_looks=geometry.grid.range_looks,azimuth_looks=geometry.grid.azimuth_looks,
                         rslc_shape=geometry.grid.slc_shape,ifg_shape=geometry.grid.ifg_shape,
                         reference_point_id=reference_point_id,initial_components=net.component_count,
-                        covariance_model='per point D diag(epoch_sigma_rad^2) D.T + diag(ifg_sigma_rad^2); arc marginal=2Q; shared endpoints correlated',
+                        covariance_model='point i: scale_i * Q; Q=D diag(epoch_sigma_rad^2) D.T + diag(ifg_sigma_rad^2); arc marginal=(scale_u+scale_v)*Q; shared endpoints correlated',
                         covariance_interpretation='conditional on fixed integers and assumed noise; geometry/APS/ambiguity uncertainty not included',
                         geometry_model='production spherical look geometry; mean endpoint coefficient for differential height; discarded term bounded by max_abs_node_height_m',
                         search_method='per-arc separable coarse grid, distinct local peaks, iterative integer GLS; not globally certified',
@@ -108,7 +108,7 @@ def estimate_gamma_geodetic_arcs(project, rows, cols, xy_m, quality, output, *,
                         'slant_range_m':geometry.points.slant_range,'incidence_rad':geometry.points.incidence_angle,
                         'look_angle_rad':geometry.points.look_angle,'edges':net.edges,'component_labels':net.component_labels,
                         'velocity_coefficient_rad_per_mm_yr':geometry.velocity_rad_per_mm_yr,
-                        'point_ifg_covariance_rad2':Q,'epoch_sigma_rad':se,'ifg_sigma_rad':si}.items(): f.create_dataset(key,data=value)
+                        'point_ifg_covariance_rad2':Q,'point_variance_scale':vs,'epoch_sigma_rad':se,'ifg_sigma_rad':si}.items(): f.create_dataset(key,data=value)
                     f.attrs['quality_source']=quality_source
                     if amplitude_break_count is not None: f.create_dataset('amplitude_break_count',data=np.asarray(amplitude_break_count)[ids])
                     if epoch_valid is not None: f.create_dataset('amplitude_epoch_valid',data=epoch_valid[ids],chunks=(min(nr,256),len(dates)))
@@ -133,7 +133,7 @@ def estimate_gamma_geodetic_arcs(project, rows, cols, xy_m, quality, output, *,
                         diff=np.asarray(node[v],dtype=float)-np.asarray(node[u],dtype=float)
                         diff=(diff+np.pi)%(2*np.pi)-np.pi
                         hu=hc[u]; hv=hc[v]
-                        fits=[fit_geodetic_arc(diff[i],hu[i],hv[i],geometry.velocity_rad_per_mm_yr,whitening,config,work_bytes=fit_bytes) for i in range(len(e))]
+                        fits=[fit_geodetic_arc(diff[i],hu[i],hv[i],geometry.velocity_rad_per_mm_yr,ScaledWhitening(whitening,(vs[u[i]]+vs[v[i]])/2),config,work_bytes=fit_bytes) for i in range(len(e))]
                         sl=slice(a,b); params[sl]=[x.parameters for x in fits]; pcov[sl]=[x.covariance for x in fits]
                         ints[sl]=[x.integers for x in fits]; valid[sl]=[x.valid for x in fits]
                         unwrapped[sl]=[x.unwrapped for x in fits]; residual[sl]=[x.residual for x in fits]

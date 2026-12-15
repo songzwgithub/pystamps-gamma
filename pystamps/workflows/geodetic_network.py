@@ -7,6 +7,8 @@ from pathlib import Path
 import h5py
 import numpy as np
 from pystamps.network.integer_sync import synchronize_integers, MISSING, CYCLE
+from pystamps.network.conflict_branch import synchronize_conflicts
+from pystamps.estimation.stochastic import point_variance_scales
 from pystamps.estimation.correlated_network import joint_physical_gls, TemporalProjector
 from pystamps.runtime.resources import ResourceBudget
 from pystamps.estimation.temporal_hypothesis import TemporalHypothesisTest
@@ -15,7 +17,9 @@ from pystamps.estimation.temporal_hypothesis import TemporalHypothesisTest
 def adjust_geodetic_network(arcs_path, output, *, reference_height_m, reference_epoch,
         min_observations=8, max_condition=1e4, min_redundancy=1, max_tree_trials=128,
         min_consensus_gap=1, allow_bridge_nodes=False, alpha=0.01, budget=None, scratch_dir=None,
-        temporal_qc="diagnose", temporal_alpha=.01, temporal_max_cycles=2, temporal_min_gap=9.):
+        temporal_qc="diagnose", temporal_alpha=.01, temporal_max_cycles=2, temporal_min_gap=9.,
+        integer_solver="tree_exchange", spatial_max_errors=2, spatial_max_states=4096,
+        temporal_max_errors=1, temporal_max_hypotheses=1000000):
     """Use S01's locally accepted arcs only. Source phase remains APS/orbit contaminated.
 
     All formal parameter uncertainties are conditional on fixed integers,
@@ -30,6 +34,8 @@ def adjust_geodetic_network(arcs_path, output, *, reference_height_m, reference_
         raise ValueError('invalid network controls')
     if temporal_qc not in ('off','diagnose','reject') or not 0<temporal_alpha<1 or type(temporal_max_cycles) is not int or not 1<=temporal_max_cycles<=16 or not np.isfinite(temporal_min_gap) or temporal_min_gap<0:
         raise ValueError('invalid temporal hypothesis settings')
+    if integer_solver not in ("tree_exchange","conflict_branch") or type(spatial_max_errors) is not int or not 0<=spatial_max_errors<=16 or type(spatial_max_states) is not int or spatial_max_states<1 or type(temporal_max_errors) is not int or temporal_max_errors not in (1,2) or type(temporal_max_hypotheses) is not int or temporal_max_hypotheses<1:
+        raise ValueError("invalid bounded integer search controls")
     src=Path(arcs_path).expanduser().resolve(); out=Path(output).expanduser().resolve()
     if out.exists(): raise FileExistsError(out)
     if not out.parent.is_dir(): raise FileNotFoundError(out.parent)
@@ -55,7 +61,7 @@ def adjust_geodetic_network(arcs_path, output, *, reference_height_m, reference_
         if np.isnat(dates).any() or len(np.unique(dates))!=ne: raise ValueError('invalid date axis')
         ref=np.flatnonzero(ids==f.attrs['reference_point_id'])
         if len(ref)!=1: raise ValueError('spatial reference missing')
-        ref=int(ref[0]); local=f['arc_status'][:]==0; quality=f['arc_model_score'][:]
+        ref=int(ref[0]); vs=point_variance_scales(f["point_variance_scale"][:] if "point_variance_scale" in f else None,n); local=f['arc_status'][:]==0; quality=f['arc_model_score'][:]
         if quality.shape!=(m,) or local.shape!=(m,) or not np.isfinite(quality[local]).all(): raise ValueError('invalid locally accepted arcs')
         if f['height_coefficient_rad_per_m'].shape!=(n,t) or f['arc_unwrapped_rad'].shape!=(m,t) or f['arc_valid'].shape!=(m,t): raise ValueError('inconsistent S01 history axes')
         with tempfile.TemporaryDirectory(prefix='pystamps-network-',dir=scratch) as td:
@@ -84,8 +90,12 @@ def adjust_geodetic_network(arcs_path, output, *, reference_height_m, reference_
                 raw=y[w[ix]]-y[u[ix]]; delta=(arc[j,ix]-raw)/CYCLE; k=np.rint(delta)
                 if not np.isfinite(k).all() or np.max(np.abs(k))>=2**31 or np.max(np.abs(delta-k))>1e-5:
                     raise ValueError(f'arc unwrapped phase is not an integer lift of raw node phase at IFG {j}')
-                s=synchronize_integers(n,e[ix],k.astype(np.int64),quality[ix],reference=ref,
-                     max_tree_trials=max_tree_trials,min_consensus_gap=min_consensus_gap,min_redundancy=min_redundancy)
+                if integer_solver=="conflict_branch":
+                    s=synchronize_conflicts(n,e[ix],k.astype(np.int64),quality[ix],reference=ref,max_errors=spatial_max_errors,
+                        max_states=spatial_max_states,min_consensus_gap=min_consensus_gap,min_redundancy=min_redundancy)
+                else:
+                    s=synchronize_integers(n,e[ix],k.astype(np.int64),quality[ix],reference=ref,
+                        max_tree_trials=max_tree_trials,min_consensus_gap=min_consensus_gap,min_redundancy=min_redundancy)
                 status[j]=s.status; redundancy[j]=s.redundancy; conflicts[j]=s.disagreements; trials[j]=s.trials
                 if s.status!=0: continue
                 tested[ix]+=s.tested; bad[ix]+=s.tested&~s.supported; support_count[ix]+=s.supported
@@ -99,18 +109,20 @@ def adjust_geodetic_network(arcs_path, output, *, reference_height_m, reference_
             # arbitrary acquisition deformation. Never silently change integer lifts.
             qc_status=np.full(n,255,'u1'); qc_dof=np.zeros(n,'i4'); qc_ifg=np.full(n,-1,'i4'); qc_cycles=np.zeros(n,'i4')
             qc_values=np.full((n,5),np.nan)
+            qc_indices=np.full((n,2),-1,"i4"); qc_vector=np.zeros((n,2),"i4"); qc_hypotheses=np.zeros(n,"i8")
             if temporal_qc!='off':
-                tester=TemporalHypothesisTest(pairs,2*Q,n_epochs=ne,alpha=temporal_alpha,max_cycles=temporal_max_cycles,min_gap=temporal_min_gap,cache_bytes=min(free//4,64*1024**2))
+                tester=TemporalHypothesisTest(pairs,2*Q,n_epochs=ne,alpha=temporal_alpha,max_cycles=temporal_max_cycles,min_gap=temporal_min_gap,cache_bytes=min(free//4,64*1024**2),max_errors=temporal_max_errors,max_hypotheses=temporal_max_hypotheses)
                 for i in range(n):
                     if i==ref: continue
-                    q=tester.test(rel[i],h[i],h[ref],reference_height_m)
+                    q=tester.test(rel[i],h[i],h[ref],reference_height_m,variance_scale=(vs[i]+vs[ref])/2)
                     qc_status[i]=q.status; qc_dof[i]=q.dof; qc_ifg[i]=q.candidate_ifg; qc_cycles[i]=q.candidate_cycles
                     qc_values[i]=[q.objective,q.p_value,q.improvement,q.gap,q.alternative_p]
+                    qc_indices[i,:len(q.candidate_ifgs)]=q.candidate_ifgs; qc_vector[i,:len(q.candidate_cycle_vector)]=q.candidate_cycle_vector; qc_hypotheses[i]=q.hypotheses
                     if temporal_qc=='reject' and q.status!=0: rel[i]=np.nan
                 del tester
                 rel.flush()
             fit=joint_physical_gls(rel,h,vcoef,Q,reference=ref,reference_height_m=reference_height_m,
-                      min_observations=min_observations,max_condition=max_condition)
+                      min_observations=min_observations,max_condition=max_condition,point_variance_scale=vs)
             # Conservative Bonferroni screening on marginal residuals; do not
             # claim calibrated significance after selection or automatically remove
             # large physical residuals (APS/nonlinear deformation may cause them).
@@ -125,27 +137,30 @@ def adjust_geodetic_network(arcs_path, output, *, reference_height_m, reference_
                         f.copy(key,o)
                     for key in ('wavelength_m','los_positive','los_phase_sign','topo_phase_sign','xy_crs','geometry_epoch','range_looks','azimuth_looks','rslc_shape','ifg_shape','reference_point_id','phase_orientation'):
                         o.attrs[key]=f.attrs[key]
+                    o.create_dataset('point_variance_scale',data=vs)
                     o.attrs.update(schema='pystamps.geodetic_network.v1',status='network_estimation_only',source_arcs=str(src),
                         reference_height_m=reference_height_m,reference_epoch=reference_epoch,
                         parameter_names='relative_residual_height_m,relative_los_velocity_mm_yr',
-                        parameter_covariance='conditional marginal 2x2 blocks of joint exact-endpoint GLS; shared reference covariance modeled; APS/geometry/integer uncertainty excluded',
-                        integer_method='bounded single-tree-edge exchange consensus; not global integer or MHT certification',
-                        ifg_status_codes='0: accepted; 1: insufficient redundant reference component; 2: competing consensus; 3: search capped',
+                        parameter_covariance='conditional marginal 2x2 blocks of joint exact-endpoint GLS; Cov(y_i,y_j)=delta_ij*s_i*Q+s_ref*Q; APS/geometry/integer uncertainty excluded',
+                        integer_method=integer_solver,spatial_max_errors=spatial_max_errors,spatial_max_states=spatial_max_states,
+                        integer_interpretation='bounded connected maximum consensus; quality orders search; not stochastic fix probability',
+                        ifg_status_codes='0: accepted; 1: insufficient redundant reference component; 2: competing consensus; 3: search capped; 4: no feasible solution within error bound',
                         node_model_flag_codes='0: not flagged; 1: marginal chi-square screening flag; 2: not estimable; 3: inferred absolute height exceeds S01 bound',
                         global_objective=fit.objective,global_dof=fit.degrees_of_freedom,global_p_diagnostic=fit.p_value,
                         screening_alpha=alpha,allow_bridge_nodes=allow_bridge_nodes,min_observations=min_observations,
                         max_condition=max_condition,min_redundancy=min_redundancy,max_tree_trials=max_tree_trials,min_consensus_gap=min_consensus_gap,
-                        temporal_interpretation='source relative phase after modeled residual height subtraction only; APS and orbit not removed; no formal temporal covariance')
+                        temporal_interpretation='source relative phase after modeled residual height subtraction only; APS and orbit not removed; conditional temporal marginal variance only')
                     for key,value in {'node_parameters':fit.parameters,'node_parameter_covariance':fit.covariance,
                         'node_marginal_objective':fit.marginal_objective,'node_marginal_p_diagnostic':fit.marginal_p,'node_model_dof':fit.dof,
                         'node_model_flag':flag,'reference_noise_estimate_rad':fit.reference_noise,
                         'ifg_integer_status':status,'ifg_spatial_redundancy':redundancy,'ifg_arc_disagreements':conflicts,'ifg_tree_trials':trials,
                         'arc_test_count':tested,'arc_inconsistent_count':bad,'arc_support_count':support_count,'arc_locally_accepted':local}.items(): o.create_dataset(key,data=value)
-                    o.attrs.update(temporal_qc=temporal_qc,temporal_alpha=temporal_alpha,temporal_max_cycles=temporal_max_cycles,temporal_min_gap=temporal_min_gap,
-                        temporal_qc_codes='0: null passes; 1: unique tested single-IFG alternative; 2: failed or ambiguous; 3: no redundant residual space; 255: not tested',
+                    o.attrs.update(temporal_qc=temporal_qc,temporal_alpha=temporal_alpha,temporal_max_cycles=temporal_max_cycles,temporal_min_gap=temporal_min_gap,temporal_max_errors=temporal_max_errors,temporal_max_hypotheses=temporal_max_hypotheses,
+                        temporal_qc_codes='0: null passes; 1: unique tested bounded alternative; 2: failed or ambiguous; 3: no redundant residual space; 4: hypothesis cap; 255: not tested',
                         temporal_qc_interpretation='diagnostic conditional on S01/S02 selection and assumed covariance; candidate additive cycles are never applied; reject mode excludes entire failed node history',
                         acquisition_variance_interpretation='conditional pre-APS marginal variance; includes BLUE height subtraction cross covariance; excludes geometry, orbit, APS and integer-selection uncertainty')
                     for key,value in {'temporal_qc_status':qc_status,'temporal_qc_dof':qc_dof,'temporal_qc_candidate_ifg':qc_ifg,'temporal_qc_candidate_cycles':qc_cycles,
+                        'temporal_qc_candidate_ifgs':qc_indices,'temporal_qc_candidate_cycle_vector':qc_vector,'temporal_qc_hypotheses':qc_hypotheses,
                         'temporal_qc_objective':qc_values[:,0],'temporal_qc_p_diagnostic':qc_values[:,1],'temporal_qc_improvement':qc_values[:,2],'temporal_qc_candidate_gap':qc_values[:,3],'temporal_qc_alternative_p_diagnostic':qc_values[:,4]}.items(): o.create_dataset(key,data=value)
                     shape=(n,t); chunks=(min(n,256),t)
                     hd=o.create_dataset('height_coefficient_rad_per_m',shape=shape,dtype='f8',chunks=chunks)
@@ -165,7 +180,7 @@ def adjust_geodetic_network(arcs_path, output, *, reference_height_m, reference_
                             corrected[i]=y
                             x,r,d=temporal.solve(y)
                             ts[i]=x; tr[i]=r; tdof[i]=d
-                            pv[i]=temporal.conditional_variance(y,h[i],vcoef,fit.covariance[i],spatial_reference=i==ref)
+                            pv[i]=temporal.conditional_variance(y,h[i],vcoef,fit.covariance[i],spatial_reference=i==ref,covariance_scale=(vs[i]+vs[ref])/2)
                     o.attrs['accepted_ifg_count']=int(np.sum(status==0)); o.attrs['estimable_point_count']=int(np.sum((flag!=2)&(flag!=3)))
                 os.link(tmp,out)
             finally: tmp.unlink(missing_ok=True)

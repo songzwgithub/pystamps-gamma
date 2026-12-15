@@ -13,7 +13,7 @@ from scipy.optimize import lsq_linear
 from pystamps.estimation.stochastic import whiten
 
 MISSING_INTEGER=np.iinfo(np.int32).min
-STATUS={0:'accepted',1:'too few observations',2:'rank/condition failure',3:'geometry approximation exceeds limit',4:'no converged integer hypothesis',5:'low fixed-datum circular fit',6:'ambiguous tested hypotheses',7:'parameter at search bound'}
+STATUS={0:'accepted',1:'too few observations',2:'rank/condition failure',3:'geometry approximation exceeds limit',4:'no converged integer hypothesis',5:'low fixed-datum circular fit',6:'ambiguous tested hypotheses',7:'parameter at search bound',8:'incomplete local integer search'}
 
 @dataclass(frozen=True,slots=True)
 class ArcFitConfig:
@@ -30,6 +30,7 @@ class ArcFitConfig:
     max_iterations: int=12
     max_condition: float=1e4
     max_grid_candidates: int=100_000
+    search_policy: str="local"
 
     def __post_init__(self):
         for v in (self.height_bound_m,self.height_step_m,self.velocity_bound_mm_yr,self.velocity_step_mm_yr,self.max_abs_node_height_m,self.max_geometry_error_rad,self.max_condition):
@@ -38,6 +39,7 @@ class ArcFitConfig:
             raise ValueError('invalid arc quality limits')
         if any(type(x) is not int for x in (self.min_observations,self.max_seeds,self.max_iterations,self.max_grid_candidates)) or self.min_observations<3 or self.max_seeds<2 or min(self.max_iterations,self.max_grid_candidates)<1:
             raise ValueError('invalid integer search controls')
+        if self.search_policy not in ("local","strict"): raise ValueError("unsupported search policy")
         self.grid_sizes()
 
     def grid_sizes(self):
@@ -112,7 +114,7 @@ def fit_geodetic_arc(wrapped, height_u, height_v, velocity, whitening, config, *
     order=peaks[np.argsort(-score.ravel()[peaks],kind='stable')]
     del lhs,rhs,score
     limits=np.array([config.height_bound_m,config.velocity_bound_mm_yr]); cycle=2*np.pi
-    solutions={}
+    solutions={}; converged=0
     for flat in order[:config.max_seeds]:
         i,j=np.unravel_index(flat,(nh,nv)); p=np.array([h[i],vel[j]])
         seen=set()
@@ -132,6 +134,7 @@ def fit_geodetic_arc(wrapped, height_u, height_v, velocity, whitening, config, *
                 r=obs-A@pnew
                 coh=float(np.abs(np.sum(w*np.exp(1j*r))))
                 # same integer hypothesis may be reached from several grid peaks
+                converged+=1
                 old=solutions.get(key)
                 if old is None or obj<old[0]: solutions[key]=(obj,pnew,k,obs,r,coh)
                 break
@@ -143,6 +146,7 @@ def fit_geodetic_arc(wrapped, height_u, height_v, velocity, whitening, config, *
     at_bound=np.any(np.isclose(np.abs(p),limits,rtol=1e-8,atol=1e-10))
     model_score=float(np.sum(w*np.cos(r)))
     status=7 if at_bound else (5 if model_score<config.min_coherence else (6 if np.isfinite(gap) and gap<config.min_objective_gap else 0))
+    if status==0 and config.search_policy=="strict" and (len(order)>config.max_seeds or converged<len(order) or len(ranked)<2): status=8
     # Covariance is conditional on fixed integers and unconstrained interior GLS.
     # At a bound, the unconstrained covariance is not an uncertainty certificate.
     if at_bound: Q=nan_cov
