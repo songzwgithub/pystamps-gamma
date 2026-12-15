@@ -529,7 +529,9 @@ ds_support:
   range_looks: null
   azimuth_looks: null
   reference_epoch: null
-  phase_aligned: false             # explicit common deterministic phase correction
+  phase_aligned: false             # true only for externally corrected RSLC
+  phase_manifest: null             # S12 GAMMA star manifest; raw RSLC + phase_aligned: false
+  max_star_closure_rad: 0.3         # independent simulated IFG closure threshold
   phase_sign: null                 # +1 or -1 maps S_slave conj(S_master) to DIFF
   max_ks: null                    # required for KS; null for full (not SHP)
   max_mismatch_rad: null           # less than pi; per-IFG DIFF/link disagreement limit

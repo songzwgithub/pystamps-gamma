@@ -69,6 +69,10 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
         support_selection=d.attrs.get('support_selection','ks')
         if support_selection not in ('ks','full'): raise ValueError('unknown support selection')
         support_code=2 if support_selection=='full' else (3 if d.attrs.get('shp_max_ks',np.nan)==1 else 1)
+        if d.attrs.get('phase_correction')=='gamma_star_1x1_window':
+            from pystamps.io.gamma.star_phase import manifest_signature
+            if int(d.attrs['phase_geometry_epoch'])!=int(c.attrs['geometry_epoch']) or manifest_signature(d.attrs['phase_manifest'])!=d.attrs['phase_manifest_signature']:
+                raise ValueError('star phase model changed or geometry epoch differs')
         source_signature=gamma_metadata_signature(project)
         if not bool(d.attrs.get('phase_aligned',False)) or d.attrs.get('source_metadata_signature')!=source_signature: raise ValueError('aligned support from the unchanged GAMMA source required')
         nr=c['point_ids'].shape[0]; n=d['radar_rows'].shape[0]; ref_epoch=int(c.attrs['reference_epoch']); rh=float(c.attrs['reference_height_m'])
@@ -155,6 +159,8 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
                     for key,value in asdict(config).items(): f.attrs[key]=value
                     for key,value in {'dates':dates.astype('S10'),'ifg_pairs':pairs,'model_names':np.asarray(names,dtype='S40'),'model_design':A,'radar_rows':np.r_[pr,rows],'radar_cols':np.r_[pc,cols],'xy_m':np.vstack((pxy,xy)),'source_type':np.r_[np.zeros(nr,'u1'),np.ones(n,'u1')],'source_index':np.r_[ids,np.arange(n)],'point_variance_scale':np.r_[cvs,dvs],'control_model_flag':flag,'ds_support_status':d['support_status'][:]}.items(): f.create_dataset(key,data=value)
                     f.attrs['support_selection']=support_selection
+                    for key in ('phase_correction','phase_manifest','phase_manifest_signature','phase_geometry_epoch','max_star_closure_rad'):
+                        if key in d.attrs: f.attrs[key]=d.attrs[key]
                     f.attrs['source_type_codes']='0: original control; 1: densification target (legacy compatibility; see point_support_type)'
                     f.attrs['point_support_type_codes']='0: original control; 1: KS-screened footprint; 2: complete coherent multilook footprint (not SHP); 3: legacy KS=1 unfiltered footprint (not SHP)'
                     f.create_dataset('point_support_type',data=np.r_[np.zeros(nr,'u1'),np.full(n,support_code,'u1')])

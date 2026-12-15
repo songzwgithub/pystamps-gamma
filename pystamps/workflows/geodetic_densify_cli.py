@@ -4,7 +4,7 @@ import numpy as np
 from pystamps.phase.geodetic_arc import ArcFitConfig
 from pystamps.runtime.resources import ResourceBudget
 
-SUPPORT_OPTIONS=('xy_crs','range_looks','azimuth_looks','reference_epoch','phase_aligned','phase_sign','max_ks','max_mismatch_rad','min_match_fraction','min_samples','min_support_fraction','min_model_score','emi_regularization','backend','tile_size','parallel_backend')
+SUPPORT_OPTIONS=('xy_crs','range_looks','azimuth_looks','reference_epoch','phase_aligned','phase_sign','max_ks','max_mismatch_rad','min_match_fraction','min_samples','min_support_fraction','min_model_score','emi_regularization','backend','tile_size','parallel_backend','phase_manifest','max_star_closure_rad')
 SUPPORT_REQUIRED=('xy_crs','range_looks','azimuth_looks','reference_epoch','phase_aligned','phase_sign','max_mismatch_rad')
 FIT_OPTIONS=tuple(f.name for f in fields(ArcFitConfig) if f.name!='max_geometry_error_rad')
 DENSIFY_OPTIONS=('max_anchor_distance_m','neighbors','min_anchors','min_consensus_fraction','min_temporal_redundancy','max_temporal_rms_rad','max_fit_rms_rad','anchor_policy','scratch_dir','temporal_qc','temporal_alpha','temporal_max_cycles','temporal_min_gap','temporal_max_errors','temporal_max_hypotheses','temporal_integer_kernel','ds_observation','linked_epoch_sigma_rad','max_linked_geometry_error_rad','parallel_backend',*FIT_OPTIONS)
@@ -15,7 +15,9 @@ def register_densify_commands(subparsers):
     p=subparsers.add_parser('geodetic-support',help='S04 DS linking on complete GAMMA multilook support')
     for key in ('gamma-root','input','output','xy-crs'): p.add_argument('--'+key,required=True)
     for key in ('range-looks','azimuth-looks','reference-epoch'): p.add_argument('--'+key,type=int,required=True)
-    p.add_argument('--phase-aligned',action='store_true',required=True)
+    p.add_argument('--phase-aligned',action='store_true')
+    p.add_argument('--phase-manifest')
+    p.add_argument('--max-star-closure-rad',type=float,default=.3)
     p.add_argument('--phase-sign',type=int,choices=(-1,1),required=True)
     p.add_argument('--max-ks',type=float)
     p.add_argument('--max-mismatch-rad',type=float,required=True)

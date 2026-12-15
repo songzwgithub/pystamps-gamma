@@ -217,6 +217,10 @@ def task_args(raw,task,base,work,data):
         if selection=='full' and opts.get('max_ks') is not None:
             raise ValueError('full footprint method requires ds_support.max_ks: null')
         args.extend(('--estimator',estimator,'--support-selection',selection))
+        if opts.get('phase_manifest') is not None:
+            if opts.get('phase_aligned') is not False: raise ValueError('phase_manifest requires phase_aligned: false to prevent double correction')
+            from pystamps.io.gamma.star_phase import manifest_inputs
+            inputs.extend(manifest_inputs(_absolute(opts['phase_manifest'],base)))
     if task==DENSIFY:
         for dep,flag in ((APS,'--aps'),(SUPPORT,'--support')):
             p=task_output(raw,dep,work)
@@ -231,12 +235,13 @@ def task_args(raw,task,base,work,data):
         v=opts.get(k)
         if v is None: continue
         flag='--'+k.replace('_','-')
+        if task==SUPPORT and k=='phase_aligned' and opts.get('phase_manifest') is not None: continue
         if k in ('phase_aligned','same_geometry','phase_geometry_confirmed'):
             if v is not True: raise ValueError(f'{section}.{k} must explicitly be true before running')
             args.append(flag)
         else:
             if type(v) not in {str,int,float}: raise ValueError(f'invalid {section}.{k}')
-            if k=='scratch_dir': v=_absolute(v,base)
+            if k in ('scratch_dir','phase_manifest'): v=_absolute(v,base)
             if isinstance(v,float) and not math.isfinite(v): raise ValueError(f'{section}.{k} must be finite or null')
             args.extend((flag,str(v)))
     res=raw['adaptive_resources']
