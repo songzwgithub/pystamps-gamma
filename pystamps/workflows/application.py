@@ -30,15 +30,18 @@ STAMPS = ('gamma.prepare','scatterers.coherence','scatterers.select',
 CONTROL = 'control.estimate'
 DS = 'ds.link'
 FUSE = 'hybrid.fuse'
+GEODETIC = 'arcs.estimate'
+from pystamps.workflows.geodetic_cli import OPTIONS as GEODETIC_OPTIONS, REQUIRED as GEODETIC_REQUIRED
 PROFILES = {'stamps-sbas': STAMPS, 'adaptive-psi': (CONTROL,),
-            'ds-link': (DS,), 'hybrid-psds': (CONTROL, DS, FUSE)}
-DEPS = {CONTROL: (), DS: (), FUSE: (CONTROL, DS)}
-SECTIONS = {CONTROL:'control', DS:'ds', FUSE:'hybrid'}
-COMMANDS = {CONTROL:'control-estimate', DS:'ds-link', FUSE:'hybrid-fuse'}
-METHODS = {CONTROL:('ols','huber'), DS:('evd_ks',), FUSE:('multi_anchor',)}
+            'ds-link': (DS,), 'hybrid-psds': (CONTROL, DS, FUSE), 'geodetic-psi': (GEODETIC,)}
+DEPS = {CONTROL: (), DS: (), FUSE: (CONTROL, DS), GEODETIC: ()}
+SECTIONS = {CONTROL:'control', DS:'ds', FUSE:'hybrid', GEODETIC:'geodetic'}
+COMMANDS = {CONTROL:'control-estimate', DS:'ds-link', FUSE:'hybrid-fuse', GEODETIC:'geodetic-arcs'}
+METHODS = {CONTROL:('ols','huber'), DS:('evd_ks',), FUSE:('multi_anchor',), GEODETIC:('periodogram_gls',)}
 # CLI option names map one-to-one to actual argparse options. The method is
 # handled separately; there are no inert algorithm switches.
 TASK_OPTIONS = {
+    GEODETIC: GEODETIC_OPTIONS,
     CONTROL: ('cell_m','reference_point_id','reference_epoch','min_coherence',
               'neighbors','per_cell','max_arc_m','prior_weight','huber_delta','scratch_dir'),
     DS: ('phase_aligned','max_ks','radius','min_samples','reference_epoch','tile_size','backend'),
@@ -47,6 +50,7 @@ TASK_OPTIONS = {
            'neighbors','min_anchors','wavelength_m','phase_to_los_sign'),
 }
 REQUIRED = {
+    GEODETIC: GEODETIC_REQUIRED,
     CONTROL: ('cell_m','reference_point_id','reference_epoch','min_coherence'),
     DS: ('phase_aligned','max_ks','reference_epoch'),
     FUSE: ('same_geometry','xy_crs','phase_sign','max_anchor_distance_m','max_control_mismatch_rad',
@@ -55,7 +59,7 @@ REQUIRED = {
 BASE_SECTIONS = {'paths','runtime','ifg_selection','tolerance','tools','gacos',
                  'post_unwrap_deramp','postprocess','reference','compat',
                  'gamma_prepare','stamps_parameters','runtime_tuning','application',
-                 'adaptive_resources','control','ds','hybrid'}
+                 'adaptive_resources','control','ds','hybrid','geodetic'}
 
 
 class UniqueKeyLoader(yaml.SafeLoader):
@@ -185,7 +189,7 @@ def task_args(raw,task,base,work,data):
         v=opts.get(k)
         if v is None: continue
         flag='--'+k.replace('_','-')
-        if k in ('phase_aligned','same_geometry'):
+        if k in ('phase_aligned','same_geometry','phase_geometry_confirmed'):
             if v is not True: raise ValueError(f'{section}.{k} must explicitly be true before running')
             args.append(flag)
         else:
@@ -300,7 +304,7 @@ def _research(raw, tasks, base, work, data, config_path, *, rerun):
         selected=set(tasks)
         required=set(tasks)
         if FUSE in selected: required.update(DEPS[FUSE])
-        specs={t:task_args(raw,t,base,work,data) for t in (CONTROL,DS,FUSE) if t in required}
+        specs={t:task_args(raw,t,base,work,data) for t in (CONTROL,DS,FUSE,GEODETIC) if t in required}
         outputs=[s[2] for s in specs.values()]
         if len(set(outputs))!=len(outputs): raise ValueError('research output paths must be unique')
         primary_inputs={s[1][0] for s in specs.values()}
@@ -396,7 +400,7 @@ def run_application_command(args):
             else:
                 opts=raw[SECTIONS[task]]
                 out['tasks'].append({'task':task,'method':opts['method'],'depends_on':DEPS[task],
-                  'output':str(task_output(raw,task,work)),'missing':[k for k in ('input',*REQUIRED[task]) if opts.get(k) is None or (k in ('phase_aligned','same_geometry') and opts.get(k) is not True)]})
+                  'output':str(task_output(raw,task,work)),'missing':[k for k in ('input',*REQUIRED[task]) if opts.get(k) is None or (k in ('phase_aligned','same_geometry','phase_geometry_confirmed') and opts.get(k) is not True)]})
         print(json.dumps(out,indent=2)); return 0
     if args.status:
         if profile=='stamps-sbas':

@@ -778,3 +778,11 @@ Use `pystamps process pystamps.yaml --plan`, `--show-config`, `--start`,
 `--end`, or `--dostep` for named processing steps. The template controls
 GAMMA preparation, StaMPS scientific settings, runtime resources and
 experimental control/DS/hybrid paths. See [V2 application](docs/V2_APPLICATION.md).
+
+## S01: physical geodetic arc estimation
+
+The experimental `geodetic-psi` profile builds physical residual-height and
+LOS-velocity coefficients directly from GAMMA geometry and estimates arcs
+using multiple periodogram hypotheses and correlated-noise GLS refinement.
+The output is an arc estimation product, not a displacement solution.
+See [S01 geodetic arc estimation](docs/V2_S01_GEODETIC.md).

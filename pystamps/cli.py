@@ -584,7 +584,7 @@ def main() -> int:
         from pystamps.workflows.final_cli import run_final_command
         return run_final_command(args)
 
-    if args.command in {"control-estimate", "ds-link"}:
+    if args.command in {"control-estimate", "ds-link", "geodetic-arcs"}:
         from pystamps.workflows.adaptive_cli import run_adaptive_command
         return run_adaptive_command(args)
 

@@ -284,7 +284,7 @@ compat:
 # substitution. Use --plan or --show-config before running.
 # ============================================================
 application:
-  # stamps-sbas | adaptive-psi | ds-link | hybrid-psds
+  # stamps-sbas | adaptive-psi | ds-link | hybrid-psds | geodetic-psi
   workflow: stamps-sbas
 
 # Candidate preparation. These defaults match the previous automatic
@@ -420,3 +420,39 @@ hybrid:
   min_anchors: 2
   wavelength_m: null               # optional LOS-equivalent conversion; not corrected displacement
   phase_to_los_sign: null          # -1 | 1, must accompany wavelength_m
+
+# S01 physical arc estimation. Null required values must be set explicitly.
+# This profile stops at the arc product for subsequent network adjustment.
+geodetic:
+  method: periodogram_gls
+  input: null  # NPZ rows, cols, xy_m, quality, dates, ifg_pairs
+  output: research/geodetic_arcs.h5
+  phase_geometry_confirmed: false
+  xy_crs: null
+  topo_sign: null  # -1 | 1; calibrated Bperp/DIFF height phase sign
+  los_sign: null   # -1 | 1; positive-toward-radar LOS to source radians
+  geometry_epoch: 0
+  range_looks: null
+  azimuth_looks: null
+  cell_m: null
+  reference_point_id: null
+  max_arc_m: null
+  neighbors: 6
+  per_cell: 4
+  min_quality: 0.0
+  epoch_sigma_rad: null
+  ifg_sigma_rad: null
+  height_bound_m: null
+  height_step_m: null
+  velocity_bound_mm_yr: null
+  velocity_step_mm_yr: null
+  max_abs_node_height_m: null
+  max_geometry_error_rad: 0.3
+  min_coherence: 0.75  # fixed-datum weighted mean cosine, not a significance test
+  min_objective_gap: 9.0
+  min_observations: 8
+  max_seeds: 8
+  max_iterations: 12
+  max_condition: 10000.0
+  max_grid_candidates: 100000
+  scratch_dir: null

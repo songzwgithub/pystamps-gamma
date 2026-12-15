@@ -10,6 +10,8 @@ from pystamps.runtime.resources import ResourceBudget
 
 
 def register_adaptive_commands(subparsers):
+    from pystamps.workflows.geodetic_cli import register_geodetic_commands
+    register_geodetic_commands(subparsers)
     p = subparsers.add_parser('control-estimate', help='Experimental GAMMA control-network estimation')
     p.add_argument('--gamma-root', required=True)
     p.add_argument('--input', required=True, help='NPZ: rows, cols, xy_m, quality, dates, ifg_pairs, design, candidates')
@@ -91,6 +93,9 @@ def _write_control(output, project, result, input_data):
 
 
 def run_adaptive_command(args):
+    if args.command=='geodetic-arcs':
+        from pystamps.workflows.geodetic_cli import run_geodetic_command
+        return run_geodetic_command(args)
     if args.command not in ('control-estimate','ds-link'): raise ValueError('unknown adaptive command')
     budget=ResourceBudget.detect(cpu_threads=args.cpu_threads,work_bytes=args.work_mib*1024**2)
     project=import_gamma_project(args.gamma_root)
