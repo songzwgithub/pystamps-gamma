@@ -33,21 +33,27 @@ FUSE = 'hybrid.fuse'
 GEODETIC = 'arcs.estimate'
 NETWORK = 'network.adjust'
 APS = 'corrections.aps'
+SUPPORT = 'ds.support'
+DENSIFY = 'points.densify'
+from pystamps.workflows.geodetic_densify_cli import SUPPORT_OPTIONS,SUPPORT_REQUIRED,DENSIFY_OPTIONS,DENSIFY_REQUIRED
 from pystamps.workflows.geodetic_aps_cli import OPTIONS as APS_OPTIONS, REQUIRED as APS_REQUIRED
 from pystamps.workflows.geodetic_network_cli import OPTIONS as NETWORK_OPTIONS, REQUIRED as NETWORK_REQUIRED
 from pystamps.workflows.geodetic_cli import OPTIONS as GEODETIC_OPTIONS, REQUIRED as GEODETIC_REQUIRED
 PROFILES = {'stamps-sbas': STAMPS, 'adaptive-psi': (CONTROL,),
-            'ds-link': (DS,), 'hybrid-psds': (CONTROL, DS, FUSE), 'geodetic-psi': (GEODETIC, NETWORK, APS)}
-DEPS = {CONTROL: (), DS: (), FUSE: (CONTROL, DS), GEODETIC: (), NETWORK: (GEODETIC,), APS: (NETWORK,)}
-SECTIONS = {CONTROL:'control', DS:'ds', FUSE:'hybrid', GEODETIC:'geodetic', NETWORK:'network_adjustment', APS:'geodetic_aps'}
-COMMANDS = {CONTROL:'control-estimate', DS:'ds-link', FUSE:'hybrid-fuse', GEODETIC:'geodetic-arcs', NETWORK:'geodetic-network', APS:'geodetic-aps'}
-METHODS = {CONTROL:('ols','huber'), DS:('evd_ks','emi_ks'), FUSE:('multi_anchor',), GEODETIC:('periodogram_gls',), NETWORK:('integer_consensus_gls',), APS:('local_differential_kriging',)}
+            'ds-link': (DS,), 'hybrid-psds': (CONTROL, DS, FUSE), 'geodetic-psi': (GEODETIC, NETWORK, APS),
+            'geodetic-psds': (GEODETIC, NETWORK, APS, SUPPORT, DENSIFY)}
+DEPS = {CONTROL: (), DS: (), FUSE: (CONTROL, DS), GEODETIC: (), NETWORK: (GEODETIC,), APS: (NETWORK,), SUPPORT: (), DENSIFY: (NETWORK, APS, SUPPORT)}
+SECTIONS = {CONTROL:'control', DS:'ds', FUSE:'hybrid', GEODETIC:'geodetic', NETWORK:'network_adjustment', APS:'geodetic_aps', SUPPORT:'ds_support', DENSIFY:'geodetic_densification'}
+COMMANDS = {CONTROL:'control-estimate', DS:'ds-link', FUSE:'hybrid-fuse', GEODETIC:'geodetic-arcs', NETWORK:'geodetic-network', APS:'geodetic-aps', SUPPORT:'geodetic-support', DENSIFY:'geodetic-densify'}
+METHODS = {CONTROL:('ols','huber'), DS:('evd_ks','emi_ks'), FUSE:('multi_anchor',), GEODETIC:('periodogram_gls',), NETWORK:('integer_consensus_gls',), APS:('local_differential_kriging',), SUPPORT:('footprint_emi_ks','footprint_evd_ks'), DENSIFY:('integer_consensus_gls',)}
 # CLI option names map one-to-one to actual argparse options. The method is
 # handled separately; there are no inert algorithm switches.
 TASK_OPTIONS = {
     GEODETIC: GEODETIC_OPTIONS,
     NETWORK: NETWORK_OPTIONS,
     APS: APS_OPTIONS,
+    SUPPORT: SUPPORT_OPTIONS,
+    DENSIFY: DENSIFY_OPTIONS,
     CONTROL: ('cell_m','reference_point_id','reference_epoch','min_coherence',
               'neighbors','per_cell','max_arc_m','prior_weight','huber_delta','scratch_dir'),
     DS: ('phase_aligned','max_ks','radius','min_samples','reference_epoch','tile_size','backend','emi_regularization'),
@@ -59,6 +65,8 @@ REQUIRED = {
     GEODETIC: GEODETIC_REQUIRED,
     NETWORK: NETWORK_REQUIRED,
     APS: APS_REQUIRED,
+    SUPPORT: SUPPORT_REQUIRED,
+    DENSIFY: DENSIFY_REQUIRED,
     CONTROL: ('cell_m','reference_point_id','reference_epoch','min_coherence'),
     DS: ('phase_aligned','max_ks','reference_epoch'),
     FUSE: ('same_geometry','xy_crs','phase_sign','max_anchor_distance_m','max_control_mismatch_rad',
@@ -67,7 +75,7 @@ REQUIRED = {
 BASE_SECTIONS = {'paths','runtime','ifg_selection','tolerance','tools','gacos',
                  'post_unwrap_deramp','postprocess','reference','compat',
                  'gamma_prepare','stamps_parameters','runtime_tuning','application',
-                 'adaptive_resources','control','ds','hybrid','geodetic','network_adjustment','geodetic_aps'}
+                 'adaptive_resources','control','ds','hybrid','geodetic','network_adjustment','geodetic_aps','ds_support','geodetic_densification'}
 
 
 class UniqueKeyLoader(yaml.SafeLoader):
@@ -126,7 +134,7 @@ def load_project_config(path):
             raise ValueError(f'adaptive_resources.{key} must be a positive integer or null')
     for task,section in SECTIONS.items():
         opts=raw[section]
-        if task in (NETWORK,APS) and opts.get('input') is not None:
+        if task in (NETWORK,APS,DENSIFY) and opts.get('input') is not None:
             raise ValueError(f'{section} uses its upstream output; do not specify input')
         if set(opts)-set(TASK_OPTIONS[task])-{'method','input','output'}:
             raise ValueError(f'unknown {section} options: {sorted(set(opts)-set(TASK_OPTIONS[task])-{"method","input","output"})}')
@@ -181,13 +189,15 @@ def task_output(raw, task, work):
 
 def task_args(raw,task,base,work,data):
     section=SECTIONS[task]; opts=raw[section]
-    mandatory=('output',*REQUIRED[task]) if task in (NETWORK,APS) else ('input','output',*REQUIRED[task])
+    mandatory=('output',*REQUIRED[task]) if task in (NETWORK,APS,DENSIFY) else ('input','output',*REQUIRED[task])
     missing=[k for k in mandatory if opts.get(k) is None]
     if missing: raise ValueError(f'{section}: configure {missing} before running')
-    input_path=task_output(raw,DEPS[task][0],work) if task in (NETWORK,APS) else _absolute(opts['input'],base)
+    input_path=task_output(raw,DEPS[task][0],work) if task in (NETWORK,APS,DENSIFY) else _absolute(opts['input'],base)
     output=task_output(raw,task,work)
     if output==input_path: raise ValueError('task input and output must be distinct')
-    if task in (NETWORK,APS):
+    if task==DENSIFY:
+        args=[COMMANDS[task],'--gamma-root',str(data),'--network',str(input_path),'--output',str(output)]
+    elif task in (NETWORK,APS):
         args=[COMMANDS[task],'--arcs' if task==NETWORK else '--network',str(input_path),'--output',str(output)]
     else:
         args=[COMMANDS[task],'--gamma-root',str(data),'--input',str(input_path),'--output',str(output)]
@@ -196,6 +206,13 @@ def task_args(raw,task,base,work,data):
         args.extend(('--parameter-method',opts['method']))
     if task==DS:
         args.extend(('--estimator', 'emi' if opts['method']=='emi_ks' else 'evd'))
+    if task==SUPPORT:
+        args.extend(('--estimator','emi' if opts['method']=='footprint_emi_ks' else 'evd'))
+    if task==DENSIFY:
+        for dep,flag in ((APS,'--aps'),(SUPPORT,'--support')):
+            p=task_output(raw,dep,work)
+            if p==output: raise ValueError('densification output must differ from dependency products')
+            args.extend((flag,str(p))); inputs.append(p)
     if task==FUSE:
         for dep,flag in ((CONTROL,'--control'),(DS,'--linked')):
             p=task_output(raw,dep,work)
@@ -323,21 +340,23 @@ def _research(raw, tasks, base, work, data, config_path, *, rerun):
         while pending:
             for dep in DEPS[pending.pop()]:
                 if dep not in required: required.add(dep); pending.append(dep)
-        specs={t:task_args(raw,t,base,work,data) for t in (CONTROL,DS,FUSE,GEODETIC,NETWORK,APS) if t in required}
+        specs={t:task_args(raw,t,base,work,data) for t in (CONTROL,DS,FUSE,GEODETIC,NETWORK,APS,SUPPORT,DENSIFY) if t in required}
         outputs=[s[2] for s in specs.values()]
         if len(set(outputs))!=len(outputs): raise ValueError('research output paths must be unique')
-        primary_inputs={s[1][0] for t,s in specs.items() if t not in (NETWORK,APS)}
+        primary_inputs={s[1][0] for t,s in specs.items() if t not in (NETWORK,APS,DENSIFY)}
         if set(outputs)&primary_inputs: raise ValueError('research outputs must not overwrite NPZ inputs')
         for t,(argv,inputs,output) in specs.items():
             _validate_research_argv(argv)
-            if t not in (NETWORK,APS) and not inputs[0].is_file(): raise FileNotFoundError(inputs[0])
+            if t not in (NETWORK,APS,DENSIFY) and not inputs[0].is_file(): raise FileNotFoundError(inputs[0])
         def signature(task):
             argv,inputs,_=specs[task]
             return _sha({'revision':APP_REVISION,'argv':argv,'source':source_sig,'software':software_sig,'inputs':[_stat(p) for p in inputs]})
+        def require_current(dep):
+            for ancestor in DEPS[dep]: require_current(ancestor)
+            if not receipt_matches(state.get(dep),signature(dep),specs[dep][2]):
+                raise RuntimeError(f'workflow requires current {dep}; run that step first (or rerun the range)')
         for task in tasks:
-            for dep in DEPS[task]:
-                if not receipt_matches(state.get(dep),signature(dep),specs[dep][2]):
-                    raise RuntimeError(f'{task} requires current {dep}; run that step first (or rerun the range)')
+            for dep in DEPS[task]: require_current(dep)
             argv,inputs,output=specs[task]
             sig=signature(task)
             if not rerun and receipt_matches(state.get(task),sig,output):
@@ -419,7 +438,7 @@ def run_application_command(args):
             else:
                 opts=raw[SECTIONS[task]]
                 out['tasks'].append({'task':task,'method':opts['method'],'depends_on':DEPS[task],
-                  'output':str(task_output(raw,task,work)),'missing':[k for k in (REQUIRED[task] if task in (NETWORK,APS) else ('input',*REQUIRED[task])) if opts.get(k) is None or (k in ('phase_aligned','same_geometry','phase_geometry_confirmed') and opts.get(k) is not True)]})
+                  'output':str(task_output(raw,task,work)),'missing':[k for k in (REQUIRED[task] if task in (NETWORK,APS,DENSIFY) else ('input',*REQUIRED[task])) if opts.get(k) is None or (k in ('phase_aligned','same_geometry','phase_geometry_confirmed') and opts.get(k) is not True)]})
         print(json.dumps(out,indent=2)); return 0
     if args.status:
         if profile=='stamps-sbas':

@@ -16,6 +16,8 @@ def register_adaptive_commands(subparsers):
     register_network_commands(subparsers)
     from pystamps.workflows.geodetic_aps_cli import register_aps_commands
     register_aps_commands(subparsers)
+    from pystamps.workflows.geodetic_densify_cli import register_densify_commands
+    register_densify_commands(subparsers)
     p = subparsers.add_parser('control-estimate', help='Experimental GAMMA control-network estimation')
     p.add_argument('--gamma-root', required=True)
     p.add_argument('--input', required=True, help='NPZ: rows, cols, xy_m, quality, dates, ifg_pairs, design, candidates')
@@ -99,6 +101,9 @@ def _write_control(output, project, result, input_data):
 
 
 def run_adaptive_command(args):
+    if args.command in ('geodetic-support','geodetic-densify'):
+        from pystamps.workflows.geodetic_densify_cli import run_densify_command
+        return run_densify_command(args)
     if args.command=='geodetic-aps':
         from pystamps.workflows.geodetic_aps_cli import run_aps_command
         return run_aps_command(args)

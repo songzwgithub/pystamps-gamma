@@ -1,0 +1,195 @@
+"""S04: common-datum PS/DS-assisted densification, physical refit and APS."""
+from dataclasses import fields,replace
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import h5py
+import numpy as np
+from scipy.spatial import cKDTree
+from pystamps.phase.geodetic_densify import fit_target,wrap
+from pystamps.estimation.stochastic import MaskWhitening
+from pystamps.estimation.correlated_network import TemporalProjector
+from pystamps.corrections.atmosphere.geodetic_aps import APSConfig, deformation_design, temporal_atmosphere_residual,differential_prediction
+from pystamps.io.gamma.geodetic_geometry import GammaArcGeometry
+from pystamps.runtime.resources import ResourceBudget
+from pystamps.io.gamma.source_identity import gamma_metadata_signature
+
+
+def predict_new_targets(anchor_xy,residual,eligible,target_xy,observed,ref_xy,cfg,*,workers=1,block=512):
+    """Predict target-reference APS using S03's same conditional model, only PS anchors."""
+    ids=np.flatnonzero(eligible&np.isfinite(residual)); n=len(target_xy)
+    pred=np.full(n,np.nan); var=pred.copy(); count=np.zeros(n,'i4')
+    if len(ids)<cfg.min_neighbors: return pred,var,count
+    tree=cKDTree(anchor_xy[ids]); k=min(len(ids),cfg.neighbors)
+    d,j=tree.query(ref_xy,k=k,distance_upper_bound=cfg.max_distance_m,workers=workers)
+    ir=ids[np.asarray(j)[np.isfinite(d)]]
+    if len(ir)<cfg.min_neighbors: return pred,var,count
+    ix=np.flatnonzero(observed)
+    for a in range(0,len(ix),block):
+        ii=ix[a:a+block]; d,j=tree.query(target_xy[ii],k=k,distance_upper_bound=cfg.max_distance_m,workers=workers)
+        for p,dd,jj in zip(ii,d,j):
+            it=ids[jj[np.isfinite(dd)]]
+            if len(it)<cfg.min_neighbors: continue
+            pred[p],var[p]=differential_prediction(anchor_xy,residual,target_xy[p],ref_xy,it,ir,cfg)
+            count[p]=min(len(it),len(ir))
+    return pred,var,count
+
+
+def checked_temporal_solution(projector, y, *, min_redundancy, max_rms_rad):
+    phase,residual,dof=projector.solve(y)
+    good=np.isfinite(residual)
+    rms=float(np.sqrt(np.mean(residual[good]**2))) if good.any() else np.nan
+    accepted=dof>=min_redundancy and np.isfinite(rms) and rms<=max_rms_rad
+    return phase,residual,dof,rms,accepted
+
+
+def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
+                      max_anchor_distance_m,neighbors=6,min_anchors=2,min_consensus_fraction=0.75,
+                      min_temporal_redundancy=1,max_temporal_rms_rad=.6,max_fit_rms_rad=2.,anchor_policy='unflagged',
+                      budget=None,scratch_dir=None):
+    budget=budget or ResourceBudget.detect(work_bytes=1024**3)
+    if not np.isfinite(max_anchor_distance_m) or max_anchor_distance_m<=0 or not 2<=min_anchors<=neighbors<=64 or not 0<min_consensus_fraction<=1 or min_temporal_redundancy<1 or not np.isfinite(max_temporal_rms_rad) or max_temporal_rms_rad<=0 or not np.isfinite(max_fit_rms_rad) or max_fit_rms_rad<=0 or anchor_policy not in ('unflagged','all_estimable'):
+        raise ValueError('invalid densification controls')
+    out=Path(output).resolve(); src=Path(network_path).resolve(); ap=Path(aps_path).resolve(); sp=Path(support_path).resolve()
+    if out.exists(): raise FileExistsError(out)
+    if not out.parent.is_dir(): raise FileNotFoundError(out.parent)
+    dates=project.network.acquisitions.dates; pairs=project.network.pairs; ne=len(dates); t=len(pairs)
+    with h5py.File(src,'r') as c,h5py.File(ap,'r') as a,h5py.File(sp,'r') as d:
+        if c.attrs.get('schema')!='pystamps.geodetic_network.v1' or a.attrs.get('schema')!='pystamps.geodetic_aps.v1' or d.attrs.get('schema')!='pystamps.geodetic_support.v1': raise ValueError('S02, S03 and S04 support schemas required')
+        if Path(a.attrs['source_network']).resolve()!=src: raise ValueError('APS must derive from supplied network')
+        for f in (c,a,d):
+            if not np.array_equal(f['dates'][:].astype('datetime64[D]'),dates): raise ValueError('acquisition axis mismatch')
+        for f in (c,d):
+            if not np.array_equal(f['ifg_pairs'][:],pairs): raise ValueError('directed IFG axis mismatch')
+        for key in ('reference_epoch','xy_crs'):
+            if c.attrs[key]!=a.attrs[key] or c.attrs[key]!=d.attrs[key]: raise ValueError(f'{key} mismatch')
+        for key in ('reference_point_id','reference_height_m','wavelength_m','los_phase_sign'):
+            if c.attrs[key]!=a.attrs[key]: raise ValueError(f'network/APS {key} mismatch')
+        for key in ('range_looks','azimuth_looks','rslc_shape','ifg_shape'):
+            if not np.array_equal(c.attrs[key],d.attrs[key]): raise ValueError(f'{key} mismatch')
+        source_signature=gamma_metadata_signature(project)
+        if not bool(d.attrs.get('phase_aligned',False)) or d.attrs.get('source_metadata_signature')!=source_signature: raise ValueError('aligned support from the unchanged GAMMA source required')
+        nr=c['point_ids'].shape[0]; n=d['radar_rows'].shape[0]; ref_epoch=int(c.attrs['reference_epoch']); rh=float(c.attrs['reference_height_m'])
+        if nr<min_anchors+1 or n<1 or not 0<=ref_epoch<ne or not np.isfinite(rh) or abs(rh)>config.max_abs_node_height_m: raise ValueError('invalid point or reference axis/height bound')
+        reserve=512*n+1024*nr+256*t*t+256*t*ne+128*ne*ne
+        nh,nv=config.grid_sizes(); fit_bytes=128*(nh*t+t*nv+nh*nv)+64*t*t
+        free=budget.work_bytes-reserve-fit_bytes-32*1024**2
+        if free<max(1024**2,256*(t+ne)): raise MemoryError('densification working budget too small')
+        rows=d['radar_rows'][:]; cols=d['radar_cols'][:]; xy=d['xy_m'][:]
+        pr=c['radar_rows'][:]; pc=c['radar_cols'][:]; pxy=c['xy_m'][:]; ids=c['point_ids'][:]; flag=c['node_model_flag'][:]; ppar=c['node_parameters'][:]
+        if xy.shape!=(n,2) or pxy.shape!=(nr,2) or not np.isfinite(xy).all() or not np.isfinite(pxy).all(): raise ValueError('invalid coordinates')
+        for key in ('point_ids','radar_rows','radar_cols','xy_m','node_model_flag','node_parameters','node_parameter_covariance'):
+            if not np.array_equal(c[key][:],a[key][:],equal_nan=True): raise ValueError(f'network/APS {key} differs')
+        for key in ('diff_wrapped_rad','linked_ifg_rad','matched_ifg'):
+            if d[key].shape!=(n,t): raise ValueError('support IFG dimension differs')
+        if c['relative_ifg_phase_rad'].shape!=(nr,t) or c['height_coefficient_rad_per_m'].shape!=(nr,t) or c['acquisition_phase_rad'].shape!=(nr,ne): raise ValueError('control phase axis mismatch')
+        ref=np.flatnonzero(ids==c.attrs['reference_point_id']);
+        if len(ref)!=1: raise ValueError('missing spatial reference')
+        ref=int(ref[0]); width=int(c.attrs['ifg_shape'][1]); height=int(c.attrs['ifg_shape'][0])
+        for rr,cc in ((rows,cols),(pr,pc)):
+            if rr.dtype.kind not in 'iu' or cc.dtype.kind not in 'iu' or np.any(rr<0) or np.any(cc<0) or np.any(rr>=height) or np.any(cc>=width): raise ValueError('invalid multilook coordinates')
+        if len(np.unique(rows.astype('i8')*width+cols))!=n or len(np.unique(pr.astype('i8')*width+pc))!=nr: raise ValueError('duplicate within source')
+        duplicate=np.isin(rows.astype('i8')*width+cols,pr.astype('i8')*width+pc)
+        # Construct baseline geometry once; recalculate target pixel coefficients in blocks.
+        geometry=GammaArcGeometry.from_project(project,rows[:1],cols[:1],geometry_epoch=int(c.attrs['geometry_epoch']),
+            range_looks=int(c.attrs['range_looks']),azimuth_looks=int(c.attrs['azimuth_looks']),
+            topo_sign=int(c.attrs['topo_phase_sign']),los_sign=int(c.attrs['los_phase_sign']),phase_geometry_confirmed=True)
+        if not np.isclose(geometry.radar.wavelength,c.attrs['wavelength_m'],rtol=1e-10,atol=0) or not np.allclose(geometry.velocity_rad_per_mm_yr,c['velocity_coefficient_rad_per_mm_yr'][:],rtol=1e-10,atol=1e-12): raise ValueError('physical geometry/velocity coefficients differ')
+        Q=2*c['point_ifg_covariance_rad2'][:]; vcoef=geometry.velocity_rad_per_mm_yr; href=c['height_coefficient_rad_per_m'][ref];
+        white=MaskWhitening(Q,max_bytes=max(8*t*t+256,32*1024**2)); temporal=TemporalProjector(pairs,Q,n_epochs=ne,reference=ref_epoch)
+        eligible=(flag==0) if anchor_policy=='unflagged' else np.isin(flag,[0,1])
+        eligible &= np.isfinite(ppar).all(axis=1)&(np.abs(ppar[:,0]+rh)<=config.max_abs_node_height_m); eligible[ref]=False
+        anchor_ids=np.flatnonzero(eligible)
+        if len(anchor_ids)<min_anchors: raise ValueError('too few eligible nonreference PS anchors')
+        tree=cKDTree(pxy[anchor_ids]); k=min(neighbors,len(anchor_ids)); block=max(1,min(256,free//max(1,256*(t+ne)+128*k)))
+        apscfg=APSConfig(**{f.name:a.attrs[f.name] for f in fields(APSConfig)})
+        A,names=deformation_design(dates,ref_epoch,apscfg.deformation_model)
+        if not np.array_equal(a['model_names'][:],np.asarray(names,dtype='S40')) or not np.allclose(a['model_design'][:],A): raise ValueError('APS model design differs')
+        apseligible=a['aps_anchor_eligible'][:].astype(bool); apseligible[ref]=False
+        # Validate source raw anchor phase modulo 2pi against S02. Sample once per IFG.
+        reference_raw=np.full(t,np.nan)
+        order=np.lexsort((pc,pr));
+        for j in range(t):
+            z=project.interferogram(j).sample(pr[order],pc[order]); zz=np.empty(nr,dtype=np.complex64); zz[order]=z
+            if np.isfinite(zz[ref]) and abs(zz[ref])>0: reference_raw[j]=np.angle(zz[ref])
+            y=c['relative_ifg_phase_rad'][:,j]; good=np.isfinite(y)
+            if good.any():
+                if not np.isfinite(reference_raw[j]) or np.any(~np.isfinite(zz[good])|(np.abs(zz[good])==0)) or np.max(np.abs(wrap(y[good]-np.angle(zz[good])+reference_raw[j])))>1e-5:
+                    raise ValueError(f'S02 anchor phase inconsistent with GAMMA DIFF {j}')
+        with tempfile.TemporaryDirectory(prefix='pystamps-densify-',dir=scratch_dir) as td:
+            if shutil.disk_usage(td).free<8*nr*(2*t+ne)+1024**2: raise OSError('insufficient densification scratch')
+            rel=np.memmap(Path(td)/'relative',mode='w+',dtype='f8',shape=(nr,t)); hc=np.memmap(Path(td)/'height',mode='w+',dtype='f8',shape=(nr,t)); res=np.memmap(Path(td)/'aps_residual',mode='w+',dtype='f8',shape=(ne,nr)); res[:]=np.nan
+            for b0 in range(0,nr,block):
+                b1=min(nr,b0+block); rel[b0:b1]=c['relative_ifg_phase_rad'][b0:b1]; hc[b0:b1]=c['height_coefficient_rad_per_m'][b0:b1]
+                y=c['acquisition_phase_rad'][b0:b1]
+                reconstructed=a['aps_corrected_phase_rad'][b0:b1]+a['aps_rad'][b0:b1]
+                present=np.isfinite(reconstructed)
+                if np.any(~np.isfinite(y[present])) or not np.allclose(y[present],reconstructed[present],rtol=1e-10,atol=1e-8): raise ValueError('APS corrected phase does not correspond to current S02 input')
+                for i in range(b0,b1):
+                    if apseligible[i]: res[:,i]=temporal_atmosphere_residual(y[i-b0],dates,ref_epoch,A,apscfg)
+            rel.flush(); hc.flush(); res.flush()
+            fd,name=tempfile.mkstemp(prefix=out.name+'.',suffix='.tmp',dir=out.parent); os.close(fd); tmp=Path(name)
+            try:
+                with h5py.File(tmp,'w') as f:
+                    for key in ('reference_point_id','reference_epoch','reference_height_m','wavelength_m','los_phase_sign','xy_crs','range_looks','azimuth_looks','ifg_shape','rslc_shape'): f.attrs[key]=c.attrs[key]
+                    f.attrs.update(schema='pystamps.geodetic_psds.v1',status='research_height_and_aps_corrected',source_network=str(src),source_aps=str(ap),source_support=str(sp),source_metadata_signature=source_signature,
+                        phase_method='DS linked phase for integer proposals; consensus raw GAMMA DIFF lift; exact fixed-integer target GLS',
+                        covariance_interpretation='conditional target parameter covariance from assumed 2Q; not total corrected displacement uncertainty',
+                        los_interpretation='residual height and modeled APS removed; residual orbit and integer/model errors remain; positive toward radar',
+                        status_codes='0: accepted; 1: duplicate control; 2: support rejected; 3: insufficient anchors; 4: integer consensus failure; 5: rank/condition failure; 6: physical model failure; 7: temporal redundancy or residual failure; 8: insufficient APS/model support; 9: control model unavailable',
+                        anchor_policy=anchor_policy,max_anchor_distance_m=max_anchor_distance_m,neighbors=neighbors,min_anchors=min_anchors,min_consensus_fraction=min_consensus_fraction,min_temporal_redundancy=min_temporal_redundancy,max_temporal_rms_rad=max_temporal_rms_rad,max_fit_rms_rad=max_fit_rms_rad)
+                    from dataclasses import asdict
+                    for key,value in asdict(config).items(): f.attrs[key]=value
+                    for key,value in {'dates':dates.astype('S10'),'ifg_pairs':pairs,'model_names':np.asarray(names,dtype='S40'),'model_design':A,'radar_rows':np.r_[pr,rows],'radar_cols':np.r_[pc,cols],'xy_m':np.vstack((pxy,xy)),'source_type':np.r_[np.zeros(nr,'u1'),np.ones(n,'u1')],'source_index':np.r_[ids,np.arange(n)],'control_model_flag':flag,'ds_support_status':d['support_status'][:]}.items(): f.create_dataset(key,data=value)
+                    total=nr+n
+                    def ds(key,shape,dtype='f8',fill=np.nan): return f.create_dataset(key,shape=shape,dtype=dtype,chunks=(min(total,128),*tuple(min(x,32) for x in shape[1:])),fillvalue=fill)
+                    stat=ds('point_status',(total,),'u1',255); pars=ds('physical_parameters',(total,2)); cov=ds('physical_parameter_covariance',(total,2,2))
+                    phase=ds('height_corrected_acquisition_phase_rad',(total,ne)); aps=ds('aps_rad',(total,ne)); var=ds('aps_prediction_variance_rad2',(total,ne)); los=ds('aps_corrected_los_mm',(total,ne)); final=ds('deformation_model_parameters_mm',(total,A.shape[1])); rms=ds('deformation_residual_rms_mm',(total,)); cnt=ds('aps_anchor_count',(total,ne),'i4',0)
+                    ac=ds('integer_anchor_count',(total,),'i4',0); nc=ds('consensus_ifg_count',(total,),'i4',0); fc=ds('conflicting_ifg_count',(total,),'i4',0); tdof=ds('temporal_redundancy',(total,),'i4',0); fitr=ds('physical_residual_rms_rad',(total,))
+                    ri=ds('relative_ifg_phase_rad',(total,t)); hi=ds('height_corrected_ifg_phase_rad',(total,t)); tr=ds('temporal_ifg_residual_rad',(total,t)); trms=ds('temporal_residual_rms_rad',(total,))
+                    factor=float(c.attrs['los_phase_sign'])*float(c.attrs['wavelength_m'])*1000/(4*np.pi)
+                    for b0 in range(0,nr,block):
+                        b1=min(nr,b0+block); sl=slice(b0,b1); pp=a['deformation_model_parameters_mm'][sl];
+                        ok=np.isfinite(pp).all(axis=1); stat[sl]=np.where(ok,0,9); pars[sl]=ppar[sl]; cov[sl]=c['node_parameter_covariance'][sl]; phase[sl]=c['acquisition_phase_rad'][sl]; aps[sl]=a['aps_rad'][sl]; var[sl]=a['aps_prediction_variance_rad2'][sl]; los[sl]=a['aps_corrected_los_mm'][sl]; final[sl]=pp; rms[sl]=a['deformation_residual_rms_mm'][sl]; cnt[sl]=a['aps_anchor_count'][sl]; ri[sl]=rel[sl]; hi[sl]=c['height_corrected_ifg_phase_rad'][sl]; tdof[sl]=c['temporal_redundancy'][sl]
+                        if 'temporal_ifg_residual_rad' in c:
+                            r=c['temporal_ifg_residual_rad'][sl]; tr[sl]=r; count=np.isfinite(r).sum(axis=1); trms[sl]=np.sqrt(np.divide(np.nansum(r*r,axis=1),count,out=np.full(len(r),np.nan),where=count>0))
+                    from pystamps.prep.gamma_geometry import calculate_candidate_geometry
+                    for b0 in range(0,n,block):
+                        b1=min(n,b0+block); g=replace(geometry,points=calculate_candidate_geometry(rows[b0:b1],cols[b0:b1],geometry.radar)); H=np.column_stack([g.height_column(j) for j in range(t)])
+                        distances,ix=tree.query(xy[b0:b1],k=k,distance_upper_bound=max_anchor_distance_m,workers=budget.cpu_threads)
+                        raw=d['diff_wrapped_rad'][b0:b1]; linked=d['linked_ifg_rad'][b0:b1]; matched=d['matched_ifg'][b0:b1]; support_status=d['support_status'][b0:b1]
+                        for j,i in enumerate(range(b0,b1)):
+                            p=nr+i
+                            if duplicate[i]: stat[p]=1; continue
+                            if support_status[j]!=0: stat[p]=2; continue
+                            anchor=anchor_ids[ix[j,np.isfinite(distances[j])]]
+                            if len(anchor)<min_anchors: stat[p]=3; continue
+                            result=fit_target(raw[j],linked[j],matched[j],reference_raw,H[j],href,rel[anchor],hc[anchor],ppar[anchor,0]+rh,vcoef,white,config,reference_height_m=rh,min_anchors=min_anchors,min_consensus_fraction=min_consensus_fraction,max_mismatch_rad=float(d.attrs['max_mismatch_rad']),max_fit_rms_rad=max_fit_rms_rad,work_bytes=fit_bytes)
+                            ac[p]=result.anchor_count; nc[p]=result.consensus_count; fc[p]=result.conflict_count
+                            if result.status: stat[p]=result.status+2; continue
+                            z,r,degree,rr,ok=checked_temporal_solution(temporal,result.height_corrected_ifg,min_redundancy=min_temporal_redundancy,max_rms_rad=max_temporal_rms_rad); tdof[p]=degree; tr[p]=r; trms[p]=rr
+                            if not ok: stat[p]=7; continue
+                            stat[p]=8; pars[p]=result.parameters; cov[p]=result.covariance; fitr[p]=result.residual_rms_rad; ri[p]=result.relative_ifg; hi[p]=result.height_corrected_ifg; phase[p]=z
+                        if b0==0 or b1==n or (b0//block)%20==0: print(f'[DENSIFY] {b1}/{n} DS targets',flush=True)
+                    # No target contributes to its own APS or to other DS targets.
+                    for j in range(ne):
+                        z=phase[nr:,j]; observed=np.isfinite(z)
+                        if not np.isfinite(c['acquisition_phase_rad'][ref,j]): p=np.full(n,np.nan); v=p.copy(); count=np.zeros(n,'i4')
+                        elif j==ref_epoch: p=np.where(observed,0.,np.nan); v=p.copy(); count=np.zeros(n,'i4')
+                        else: p,v,count=predict_new_targets(pxy,np.asarray(res[j]),apseligible,xy,observed,pxy[ref],apscfg,workers=budget.cpu_threads,block=block)
+                        aps[nr:,j]=p; var[nr:,j]=v; cnt[nr:,j]=count; los[nr:,j]=(z-p)*factor
+                    accepted=0
+                    for b0 in range(0,n,block):
+                        b1=min(n,b0+block); y=los[nr+b0:nr+b1]; codes=stat[nr+b0:nr+b1]
+                        for j,i in enumerate(range(b0,b1)):
+                            if codes[j]!=8: continue
+                            good=np.isfinite(y[j]); good[ref_epoch]=False
+                            if good.sum()<max(apscfg.min_observations,A.shape[1]+1) or np.linalg.matrix_rank(A[good])!=A.shape[1]: los[nr+i]=np.nan; continue
+                            p=np.linalg.lstsq(A[good],y[j,good],rcond=None)[0]; final[nr+i]=p; rms[nr+i]=np.sqrt(np.mean((y[j,good]-A[good]@p)**2)); stat[nr+i]=0; accepted+=1
+                    f.attrs['control_count']=nr; f.attrs['ds_target_count']=n; f.attrs['ds_accepted_count']=accepted
+                if gamma_metadata_signature(project)!=source_signature: raise RuntimeError('GAMMA source metadata changed during densification')
+                os.link(tmp,out)
+            finally: tmp.unlink(missing_ok=True)
+            del rel,hc,res
+    return out

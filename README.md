@@ -794,3 +794,7 @@ The experimental `geodetic-psi` workflow adds `network.adjust`: spatial integer 
 ## S03: geodetic APS and phase linking
 
 The research `geodetic-psi` profile adds `corrections.aps`. Optional segmented amplitude quality and regularized EMI are configurable. See [S03](docs/V2_S03_APS_EMI.md) for phase datum, uncertainty and input requirements.
+
+## S04: common observation support and geodetic PS/DS densification
+
+The research `geodetic-psds` profile extends the geodetic control/APS pipeline with `ds.support` and `points.densify`. See [S04 documentation](docs/V2_S04_PSDS.md).

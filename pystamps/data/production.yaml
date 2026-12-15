@@ -284,7 +284,7 @@ compat:
 # substitution. Use --plan or --show-config before running.
 # ============================================================
 application:
-  # stamps-sbas | adaptive-psi | ds-link | hybrid-psds | geodetic-psi
+  # stamps-sbas | adaptive-psi | ds-link | hybrid-psds | geodetic-psi | geodetic-psds
   workflow: stamps-sbas
 
 # Candidate preparation. These defaults match the previous automatic
@@ -494,4 +494,54 @@ geodetic_aps:
   deformation_model: linear_annual # linear | linear_annual | quadratic_annual
   min_observations: 12
   anchor_policy: all_estimable    # all_estimable | unflagged
+  scratch_dir: null
+
+# S04: DS phase linking over the full original SLC support of each DIFF cell.
+# Input NPZ: rows, cols (zero-based multilook), xy_m, dates, ifg_pairs;
+# optional amplitude_scale. Source RSLC phase corrections and sign must be verified.
+ds_support:
+  method: footprint_emi_ks         # footprint_emi_ks | footprint_evd_ks
+  input: null
+  output: research/geodetic_support.h5
+  xy_crs: null
+  range_looks: null
+  azimuth_looks: null
+  reference_epoch: null
+  phase_aligned: false             # explicit common deterministic phase correction
+  phase_sign: null                 # +1 or -1 maps S_slave conj(S_master) to DIFF
+  max_ks: null
+  max_mismatch_rad: null           # less than pi; per-IFG DIFF/link disagreement limit
+  min_match_fraction: 0.75         # fraction of all IFGs
+  min_samples: 8
+  min_support_fraction: 0.5        # fraction of complete look footprint selected
+  min_model_score: 0.7
+  emi_regularization: 0.1
+  backend: auto                    # auto | python | native KS kernel
+  tile_size: 32                    # multilook cells per side; clipped by work_mib
+
+# S04: joint PS-control + DS-assisted raw-DIFF densification. Consumes current
+# network_adjustment, geodetic_aps and ds_support outputs. No independent NPZ.
+geodetic_densification:
+  method: integer_consensus_gls
+  output: research/geodetic_psds.h5
+  max_anchor_distance_m: null
+  neighbors: 6
+  min_anchors: 2
+  min_consensus_fraction: 0.75
+  min_temporal_redundancy: 1
+  max_temporal_rms_rad: 0.6        # reject temporally inconsistent integer lifts
+  max_fit_rms_rad: 2.0
+  anchor_policy: unflagged         # unflagged | all_estimable
+  height_bound_m: null             # target-anchor differential height search
+  height_step_m: null
+  velocity_bound_mm_yr: null       # target-anchor differential velocity search
+  velocity_step_mm_yr: null
+  max_abs_node_height_m: null      # physical bound on absolute residual height
+  min_coherence: 0.75
+  min_objective_gap: 9.0           # search diagnostic, not fix probability
+  min_observations: 8
+  max_seeds: 8
+  max_iterations: 12
+  max_condition: 10000.0
+  max_grid_candidates: 100000
   scratch_dir: null
