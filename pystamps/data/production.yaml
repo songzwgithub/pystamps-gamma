@@ -426,6 +426,9 @@ hybrid:
 # This profile stops at the arc product for subsequent network adjustment.
 geodetic:
   parallel_backend: serial  # serial | threads | auto
+  augmentation_method: "off"  # off | bridge_repair (small control networks only)
+  augmentation_max_points: 500
+  augmentation_max_attempts: 1500
   method: periodogram_gls
   input: null  # NPZ rows, cols, xy_m, quality, dates, ifg_pairs
   output: research/geodetic_arcs.h5

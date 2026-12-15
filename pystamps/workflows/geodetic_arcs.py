@@ -25,8 +25,11 @@ def estimate_gamma_geodetic_arcs(project, rows, cols, xy_m, quality, output, *,
          topo_sign, los_sign, phase_geometry_confirmed, epoch_sigma_rad, ifg_sigma_rad,
          xy_crs, geometry_epoch=0, range_looks=None, azimuth_looks=None,
          neighbors=6, per_cell=4, min_quality=0., budget=None, scratch_dir=None,
-         epoch_valid=None, amplitude_break_count=None, quality_source="external", point_variance_scale=None, parallel_backend="serial"):
+         epoch_valid=None, amplitude_break_count=None, quality_source="external", point_variance_scale=None, parallel_backend="serial",
+         augmentation_method="off", augmentation_max_points=500, augmentation_max_attempts=1500):
     budget=budget or ResourceBudget.detect(work_bytes=1024**3)
+    from pystamps.network.augment_control import validate_augmentation
+    validate_augmentation(augmentation_method,augmentation_max_points,augmentation_max_attempts)
     rows=np.asarray(rows); cols=np.asarray(cols); xy=np.asarray(xy_m,dtype=float); quality=np.asarray(quality,dtype=float)
     n=len(xy); variance_scales=point_variance_scales(point_variance_scale,n)
     if rows.shape!=(n,) or cols.shape!=(n,) or rows.dtype.kind not in 'iu' or cols.dtype.kind not in 'iu':
@@ -51,6 +54,8 @@ def estimate_gamma_geodetic_arcs(project, rows, cols, xy_m, quality, output, *,
           neighbors=neighbors,max_arc_m=max_arc_m,budget=budget)
     ids=net.point_ids; nr=len(ids); m=len(net.edges); vs=variance_scales[ids]
     if not np.any(ids==reference_point_id): raise ValueError('reference point not selected; adjust quality/cell selection')
+    if augmentation_method=="bridge_repair" and nr>augmentation_max_points:
+        raise ValueError(f"bridge repair limited to {augmentation_max_points} selected controls; got {nr}")
     if m==0: raise ValueError('no arcs within declared radius')
     if len(np.unique(np.column_stack((rows[ids],cols[ids])),axis=0))!=nr:
         raise ValueError('duplicate control radar positions')
@@ -151,6 +156,11 @@ def estimate_gamma_geodetic_arcs(project, rows, cols, xy_m, quality, output, *,
                     f.attrs['accepted_arc_count']=accepted
             finally:
                 del node,hc
+        if augmentation_method=="bridge_repair":
+            from pystamps.network.augment_control import augment_private_product
+            # Original product is still private; publish only after augmentation succeeds.
+            del whitening,velocity_grid,Q
+            augment_private_product(tmpout,max_arc_m=max_arc_m,budget=budget,max_points=augmentation_max_points,max_attempts=augmentation_max_attempts)
         os.link(tmpout,output)
     finally: tmpout.unlink(missing_ok=True)
     return output

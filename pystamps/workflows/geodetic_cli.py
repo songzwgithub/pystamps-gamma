@@ -8,7 +8,7 @@ from pystamps.runtime.resources import ResourceBudget
 FIT_OPTIONS=tuple(f.name for f in fields(ArcFitConfig))
 OPTIONS=('phase_geometry_confirmed','xy_crs','topo_sign','los_sign','geometry_epoch','range_looks','azimuth_looks',
          'cell_m','reference_point_id','max_arc_m','neighbors','per_cell','min_quality','epoch_sigma_rad','ifg_sigma_rad','scratch_dir',
-         'quality_method','amplitude_window_epochs','amplitude_log_shift','amplitude_outlier_sigma','amplitude_min_segment','parallel_backend',*FIT_OPTIONS)
+         'quality_method','amplitude_window_epochs','amplitude_log_shift','amplitude_outlier_sigma','amplitude_min_segment','parallel_backend','augmentation_method','augmentation_max_points','augmentation_max_attempts',*FIT_OPTIONS)
 REQUIRED=('phase_geometry_confirmed','xy_crs','topo_sign','los_sign','cell_m','reference_point_id','max_arc_m',
           'epoch_sigma_rad','ifg_sigma_rad','height_bound_m','height_step_m','velocity_bound_mm_yr','velocity_step_mm_yr','max_abs_node_height_m')
 
@@ -31,6 +31,9 @@ def register_geodetic_commands(subparsers):
     p.add_argument('--amplitude-outlier-sigma',type=float,default=6.)
     p.add_argument('--amplitude-min-segment',type=int,default=8)
     p.add_argument('--parallel-backend',choices=('auto','serial','threads'),default='serial')
+    p.add_argument('--augmentation-method',choices=('off','bridge_repair'),default='off')
+    p.add_argument('--augmentation-max-points',type=int,default=500)
+    p.add_argument('--augmentation-max-attempts',type=int,default=1500)
     p.add_argument('--scratch-dir'); p.add_argument('--cpu-threads',type=int); p.add_argument('--work-mib',type=int,default=1024)
     from dataclasses import MISSING
     for f in fields(ArcFitConfig):
