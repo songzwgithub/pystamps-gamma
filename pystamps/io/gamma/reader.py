@@ -4,8 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 import numpy as np
 from pystamps.core import AcquisitionAxis, InterferogramNetwork, RasterWindow
-from pystamps.prep.gamma_binary import GammaRasterLayout, resolve_gamma_raster_layout, read_gamma_raster
-from pystamps.prep.gamma_sbas import GammaSbasProject, load_gamma_sbas_project
+from pystamps.io.gamma.binary import GammaRasterLayout, resolve_gamma_raster_layout, read_gamma_raster, sample_gamma_raster
+from pystamps.io.gamma.discovery import GammaSbasProject, load_gamma_sbas_project
 
 @dataclass(frozen=True, slots=True)
 class GammaRasterReader:
@@ -28,6 +28,13 @@ class GammaRasterReader:
         return read_gamma_raster(self.layout.path, width=self.shape[1], length=self.shape[0],
             dtype=self.layout.dtype.name, x0=window.x, y0=window.y,
             nx=window.width, ny=window.height)
+
+    def sample(self, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
+        rows=np.asarray(rows); cols=np.asarray(cols)
+        if rows.shape != cols.shape or rows.ndim != 1 or rows.dtype.kind not in "iu" or cols.dtype.kind not in "iu":
+            raise ValueError("aligned one-dimensional integer row/column coordinates required")
+        return sample_gamma_raster(self.layout.path, rows, cols, width=self.shape[1],
+            length=self.shape[0], dtype=self.layout.dtype.name)
 
 @dataclass(frozen=True, slots=True)
 class GammaProject:

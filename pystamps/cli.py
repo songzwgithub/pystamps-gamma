@@ -13,7 +13,7 @@ from pystamps.input_contracts import describe_stage_inputs, parse_stage_spec
 from pystamps.kernels import describe_backend_matrix
 from pystamps.notebooks.dataset_inspection import inspect_stage1_inputs
 from pystamps.native import native_binary_command
-from pystamps.pipeline.stages import (
+from pystamps.workflows.stamps import (
     ensure_stage1_dataset,
     run_pipeline,
 )
@@ -136,8 +136,15 @@ def _parse_args() -> argparse.Namespace:
             "Priority: CLI > config paths.data_dir > work_dir parent."
         ),
     )
-    run_parser.add_argument("--start-step", type=int, default=1)
-    run_parser.add_argument("--end-step", type=int, default=8)
+    run_parser.add_argument("--start-step", type=int, default=None)
+    run_parser.add_argument("--end-step", type=int, default=None)
+    run_parser.add_argument("--workflow", default="stamps-sbas", choices=["stamps-sbas"])
+    run_parser.add_argument("--from-task", default=None)
+    run_parser.add_argument("--to-task", default=None)
+    plan_parser = subparsers.add_parser("plan", help="Show named workflow tasks")
+    plan_parser.add_argument("--workflow", default="stamps-sbas", choices=["stamps-sbas"])
+    plan_parser.add_argument("--from-task", default=None)
+    plan_parser.add_argument("--to-task", default=None)
     run_parser.add_argument("--dry-run", action="store_true")
     run_parser.add_argument("--io-workers", type=int, default=None)
     run_parser.add_argument("--cpu-workers", type=int, default=None)
@@ -543,6 +550,20 @@ def main() -> int:
             "Use 'pystamps -g' to generate ./pystamps.yaml "
             "or run 'pystamps run'."
         )
+
+    from pystamps.workflows.catalog import resolve_steps, select_tasks
+    try:
+        if args.command == "plan":
+            from dataclasses import asdict
+            tasks = select_tasks(args.workflow, args.from_task, args.to_task)
+            print(json.dumps([asdict(task) for task in tasks], indent=2))
+            return 0
+        if args.command == "run":
+            args.start_step, args.end_step = resolve_steps(
+                args.start_step, args.end_step, args.from_task, args.to_task, args.workflow
+            )
+    except ValueError as exc:
+        raise SystemExit(f"Workflow error: {exc}") from exc
 
     resolved_config = _resolve_config_path(
         args.config
