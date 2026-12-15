@@ -9,6 +9,8 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.linalg import cho_factor, cho_solve
 from scipy.spatial import cKDTree, distance
+from collections import OrderedDict
+from scipy.sparse import csr_matrix
 
 @dataclass(frozen=True, slots=True)
 class APSConfig:
@@ -84,8 +86,8 @@ def _weights(xy, target, cfg):
     return u[:,0]+u[:,1]*(1-u[:,0].sum())/u[:,1].sum()
 
 
-def differential_prediction(xy, values, target, reference, target_ids, reference_ids, cfg):
-    """Predict target-reference latent field and conditional error variance."""
+def differential_weights(xy, target, reference, target_ids, reference_ids, cfg):
+    """Weights on the union of both neighborhoods, independent of phase values."""
     it=np.asarray(target_ids,dtype=int); ir=np.asarray(reference_ids,dtype=int)
     ids,inv=np.unique(np.r_[it,ir],return_inverse=True)
     X=xy[ids]
@@ -103,29 +105,96 @@ def differential_prediction(xy, values, target, reference, target_ids, reference
     prior=2*cfg.sill_rad2*(-np.expm1(-np.linalg.norm(target-reference)/cfg.range_m))
     variance=prior-2*w@c+w@K@w
     if variance < -1e-8*cfg.sill_rad2: raise ArithmeticError('negative conditional kriging variance')
-    return float(w@values[ids]),max(0.,float(variance))
+    return ids,w,max(0.,float(variance))
+
+
+def differential_prediction(xy, values, target, reference, target_ids, reference_ids, cfg):
+    ids,w,var=differential_weights(xy,target,reference,target_ids,reference_ids,cfg)
+    return float(w@values[ids]),var
+
+
+class SpatialAPSProjector:
+    """Exact local predictor, cached by complete anchor/target observation masks.
+
+    Coordinates, eligibility and covariance are fixed for the lifetime of this
+    object. A different finite mask always triggers new neighborhood selection.
+    Sparse weights never exceed the declared cache budget. Oversized patterns
+    use the original streaming prediction instead. No phase data are cached.
+    """
+    def __init__(self,anchor_xy,eligible,target_xy,ref_xy,cfg,*,reference_index=None,
+                 cache_bytes=0,workers=1,block=512):
+        self.xy=np.array(anchor_xy,dtype=float,copy=True)
+        self.targets=self.xy if reference_index is not None else np.array(target_xy,dtype=float,copy=True)
+        self.eligible=np.array(eligible,dtype=bool,copy=True)
+        self.ref=np.array(ref_xy,dtype=float,copy=True); self.cfg=cfg; self.ri=reference_index
+        if self.xy.ndim!=2 or self.xy.shape[1]!=2 or self.targets.ndim!=2 or self.targets.shape[1]!=2 or self.eligible.shape!=(len(self.xy),) or self.ref.shape!=(2,) or not np.isfinite(self.xy).all() or not np.isfinite(self.targets).all() or not np.isfinite(self.ref).all():
+            raise ValueError('invalid APS geometry or eligibility')
+        if reference_index is not None:
+            if not 0<=reference_index<len(self.xy) or not np.array_equal(self.ref,self.xy[reference_index]): raise ValueError('invalid reference')
+            self.eligible[reference_index]=False
+        if type(cache_bytes) is not int or cache_bytes<0 or workers<1 or block<1: raise ValueError('invalid spatial APS resource limits')
+        self.cache_bytes=cache_bytes; self.workers=workers; self.block=block
+        self.cache=OrderedDict(); self.bytes=0; self.hits=0; self.misses=0; self.streamed=0
+
+    def _rows(self,ids,observed):
+        cfg=self.cfg; ri=self.ri
+        if ri is not None and observed[ri]: yield ri,np.empty(0,dtype=int),np.empty(0),0.,0
+        if (ri is not None and not observed[ri]) or len(ids)<cfg.min_neighbors: return
+        tree=cKDTree(self.xy[ids]); k=min(len(ids),cfg.neighbors+(ri is not None))
+        d,j=tree.query(self.ref,k=k,distance_upper_bound=cfg.max_distance_m,workers=self.workers)
+        ir=ids[np.asarray(j)[np.isfinite(d)]]
+        if len(ir)<cfg.min_neighbors: return
+        targets=np.flatnonzero(observed)
+        if ri is not None: targets=targets[targets!=ri]
+        for a in range(0,len(targets),self.block):
+            ii=targets[a:a+self.block]
+            d,j=tree.query(self.targets[ii],k=k,distance_upper_bound=cfg.max_distance_m,workers=self.workers)
+            for p,dd,jj in zip(ii,d,j):
+                it=ids[jj[np.isfinite(dd)]]
+                if ri is not None:
+                    it=it[it!=p][:cfg.neighbors]; irp=ir[ir!=p][:cfg.neighbors]
+                else: irp=ir
+                if len(it)<cfg.min_neighbors or len(irp)<cfg.min_neighbors: continue
+                ix,w,var=differential_weights(self.xy,self.targets[p],self.ref,it,irp,cfg)
+                yield p,ix,w,var,min(len(it),len(irp))
+
+    def predict(self,residual,observed):
+        y=np.asarray(residual,dtype=float); observed=np.asarray(observed,dtype=bool)
+        n=len(self.targets)
+        if y.shape!=(len(self.xy),) or observed.shape!=(n,): raise ValueError('invalid APS data axes')
+        good=self.eligible & np.isfinite(y)
+        key=(np.packbits(good).tobytes(),np.packbits(observed).tobytes())
+        val=self.cache.get(key)
+        if val is not None:
+            self.hits+=1; self.cache.move_to_end(key)
+            W,var,count,size=val
+            p=W@np.where(good,y,0.); p[~np.isfinite(var)]=np.nan
+            return p,var.copy(),count.copy()
+        self.misses+=1
+        ids=np.flatnonzero(good); p=np.full(n,np.nan); var=p.copy(); count=np.zeros(n,'i4')
+        # Worst-case allocation, including temporary CSR construction buffers.
+        # Cache only when it fits without evicting during row construction.
+        cap=int(observed.sum())*2*self.cfg.neighbors
+        estimated=48*cap+64*n+sum(map(len,key))+1024
+        use_cache=estimated<=self.cache_bytes
+        if use_cache:
+            while self.cache and self.bytes+estimated>self.cache_bytes:
+                _,old=self.cache.popitem(last=False); self.bytes-=old[-1]
+            col=np.empty(cap,'i8'); data=np.empty(cap,'f8'); row=np.empty(cap,'i8'); pos=0
+        else: self.streamed+=1
+        for i,ix,w,v,c in self._rows(ids,observed):
+            p[i]=w@y[ix]; var[i]=v; count[i]=c
+            if use_cache:
+                end=pos+len(ix); col[pos:end]=ix; data[pos:end]=w; row[pos:end]=i; pos=end
+        if use_cache:
+            W=csr_matrix((data[:pos],(row[:pos],col[:pos])),shape=(n,len(y)))
+            # CSR owns only actual nonzeros; cache immutable metadata, return copies.
+            size=W.data.nbytes+W.indices.nbytes+W.indptr.nbytes+var.nbytes+count.nbytes+sum(map(len,key))+512
+            if self.bytes+size<=self.cache_bytes:
+                self.cache[key]=(W,var.copy(),count.copy(),size); self.bytes+=size
+        return p,var,count
 
 
 def predict_epoch(xy, residual, eligible, observed, reference, cfg, *, workers=1, block=512):
-    xy=np.asarray(xy,dtype=float); residual=np.asarray(residual,dtype=float)
-    ids=np.flatnonzero(eligible & np.isfinite(residual)); ids=ids[ids!=reference]
-    n=len(xy); pred=np.full(n,np.nan); var=pred.copy(); count=np.zeros(n,dtype='i4')
-    if observed[reference]: pred[reference]=var[reference]=0.
-    if not observed[reference] or len(ids)<cfg.min_neighbors: return pred,var,count
-    tree=cKDTree(xy[ids]); k=min(len(ids),cfg.neighbors+1)
-    def query(points):
-        d,j=tree.query(points,k=k,distance_upper_bound=cfg.max_distance_m,workers=workers)
-        return np.atleast_2d(d),np.atleast_2d(j)
-    d,j=query(xy[reference]); ir=ids[j[0,np.isfinite(d[0])]]
-    if len(ir)<cfg.min_neighbors: return pred,var,count
-    targets=np.flatnonzero(observed); targets=targets[targets!=reference]
-    for a in range(0,len(targets),block):
-        ii=targets[a:a+block]; d,j=query(xy[ii])
-        for p,dd,jj in zip(ii,d,j):
-            it=ids[jj[np.isfinite(dd)]]; it=it[it!=p][:cfg.neighbors]
-            # Leave target out of BOTH predictors, not just its local neighborhood.
-            irp=ir[ir!=p][:cfg.neighbors]
-            if len(irp)<cfg.min_neighbors or len(it)<cfg.min_neighbors: continue
-            pred[p],var[p]=differential_prediction(xy,residual,xy[p],xy[reference],it,irp,cfg)
-            count[p]=min(len(it),len(irp))
-    return pred,var,count
+    xy=np.asarray(xy,dtype=float)
+    return SpatialAPSProjector(xy,eligible,xy,xy[reference],cfg,reference_index=reference,workers=workers,block=block).predict(residual,observed)

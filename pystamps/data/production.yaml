@@ -488,6 +488,7 @@ network_adjustment:
   temporal_min_gap: 9.0
   temporal_max_errors: 2         # 1 | 2; diagnostic only
   temporal_max_hypotheses: 4000000 # reject/flag search cap
+  temporal_integer_kernel: auto   # auto | python | native (double-error scan)
 
 # S03: consumes network_adjustment.output; no independent NPZ.
 # Specify calibrated spatial covariance in radians squared for relative APS.
@@ -572,3 +573,4 @@ geodetic_densification:
   temporal_min_gap: 9.0
   temporal_max_errors: 2         # 1 | 2; diagnostic only
   temporal_max_hypotheses: 4000000 # reject/flag search cap
+  temporal_integer_kernel: auto   # auto | python | native (double-error scan)

@@ -10,6 +10,7 @@ use rayon::ThreadPoolBuilder;
 use std::f64::consts::PI;
 
 mod quality;
+mod geodetic;
 
 const QUARTER_PI: f64 = PI / 4.0;
 const QUARTER_PI_F32: f32 = std::f32::consts::PI / 4.0;
@@ -2623,6 +2624,7 @@ fn rslc_sbas_da_accumulate<'py>(
 #[pymodule]
 fn _stage2_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     quality::register(m)?;
+    geodetic::register(m)?;
     m.add_function(wrap_pyfunction!(accumulate_weighted_grid, m)?)?;
     m.add_function(wrap_pyfunction!(rslc_sbas_da_accumulate, m)?)?;
     m.add_function(wrap_pyfunction!(ps_topofit_batch_generic, m)?)?;

@@ -10,7 +10,7 @@ from scipy.spatial import cKDTree
 from pystamps.phase.geodetic_densify import fit_target,wrap
 from pystamps.estimation.stochastic import MaskWhitening, ScaledWhitening, point_variance_scales
 from pystamps.estimation.correlated_network import TemporalProjector
-from pystamps.corrections.atmosphere.geodetic_aps import APSConfig, deformation_design, temporal_atmosphere_residual,differential_prediction
+from pystamps.corrections.atmosphere.geodetic_aps import APSConfig, deformation_design, temporal_atmosphere_residual,differential_prediction,SpatialAPSProjector
 from pystamps.io.gamma.geodetic_geometry import GammaArcGeometry
 from pystamps.runtime.resources import ResourceBudget
 from pystamps.io.gamma.source_identity import gamma_metadata_signature
@@ -20,22 +20,7 @@ from pystamps.estimation.temporal_hypothesis import TemporalHypothesisTest
 
 def predict_new_targets(anchor_xy,residual,eligible,target_xy,observed,ref_xy,cfg,*,workers=1,block=512):
     """Predict target-reference APS using S03's same conditional model, only PS anchors."""
-    ids=np.flatnonzero(eligible&np.isfinite(residual)); n=len(target_xy)
-    pred=np.full(n,np.nan); var=pred.copy(); count=np.zeros(n,'i4')
-    if len(ids)<cfg.min_neighbors: return pred,var,count
-    tree=cKDTree(anchor_xy[ids]); k=min(len(ids),cfg.neighbors)
-    d,j=tree.query(ref_xy,k=k,distance_upper_bound=cfg.max_distance_m,workers=workers)
-    ir=ids[np.asarray(j)[np.isfinite(d)]]
-    if len(ir)<cfg.min_neighbors: return pred,var,count
-    ix=np.flatnonzero(observed)
-    for a in range(0,len(ix),block):
-        ii=ix[a:a+block]; d,j=tree.query(target_xy[ii],k=k,distance_upper_bound=cfg.max_distance_m,workers=workers)
-        for p,dd,jj in zip(ii,d,j):
-            it=ids[jj[np.isfinite(dd)]]
-            if len(it)<cfg.min_neighbors: continue
-            pred[p],var[p]=differential_prediction(anchor_xy,residual,target_xy[p],ref_xy,it,ir,cfg)
-            count[p]=min(len(it),len(ir))
-    return pred,var,count
+    return SpatialAPSProjector(anchor_xy,eligible,target_xy,ref_xy,cfg,workers=workers,block=block).predict(residual,observed)
 
 
 def checked_temporal_solution(projector, y, *, min_redundancy, max_rms_rad):
@@ -49,13 +34,13 @@ def checked_temporal_solution(projector, y, *, min_redundancy, max_rms_rad):
 def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
                       max_anchor_distance_m,neighbors=6,min_anchors=2,min_consensus_fraction=0.75,
                       min_temporal_redundancy=1,max_temporal_rms_rad=.6,max_fit_rms_rad=2.,anchor_policy='unflagged',
-                      budget=None,scratch_dir=None,temporal_qc="diagnose",temporal_alpha=.01,temporal_max_cycles=2,temporal_min_gap=9.,temporal_max_errors=1,temporal_max_hypotheses=1000000,
+                      budget=None,scratch_dir=None,temporal_qc="diagnose",temporal_alpha=.01,temporal_max_cycles=2,temporal_min_gap=9.,temporal_max_errors=1,temporal_max_hypotheses=1000000,temporal_integer_kernel="auto",
                       ds_observation='raw_diff',linked_epoch_sigma_rad=None,max_linked_geometry_error_rad=.3):
     budget=budget or ResourceBudget.detect(work_bytes=1024**3)
     if not np.isfinite(max_anchor_distance_m) or max_anchor_distance_m<=0 or not 2<=min_anchors<=neighbors<=64 or not 0<min_consensus_fraction<=1 or min_temporal_redundancy<1 or not np.isfinite(max_temporal_rms_rad) or max_temporal_rms_rad<=0 or not np.isfinite(max_fit_rms_rad) or max_fit_rms_rad<=0 or anchor_policy not in ('unflagged','all_estimable'):
         raise ValueError('invalid densification controls')
     if type(temporal_max_errors) is not int or temporal_max_errors not in (1,2) or type(temporal_max_hypotheses) is not int or temporal_max_hypotheses<1: raise ValueError("invalid temporal hypothesis bounds")
-    if temporal_qc not in ('off','diagnose','reject') or not 0<temporal_alpha<1 or type(temporal_max_cycles) is not int or not 1<=temporal_max_cycles<=16 or not np.isfinite(temporal_min_gap) or temporal_min_gap<0: raise ValueError('invalid temporal hypothesis settings')
+    if temporal_integer_kernel not in ('auto','python','native') or temporal_qc not in ('off','diagnose','reject') or not 0<temporal_alpha<1 or type(temporal_max_cycles) is not int or not 1<=temporal_max_cycles<=16 or not np.isfinite(temporal_min_gap) or temporal_min_gap<0: raise ValueError('invalid temporal hypothesis settings')
     if ds_observation not in ('raw_diff','linked') or not np.isfinite(max_linked_geometry_error_rad) or max_linked_geometry_error_rad<=0:
         raise ValueError('invalid DS observation or geometry tolerance')
     if ds_observation=='linked' and (linked_epoch_sigma_rad is None or not np.isfinite(linked_epoch_sigma_rad) or linked_epoch_sigma_rad<=0):
@@ -114,7 +99,7 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
             linked_model=LinkedObservationModel(pairs,ne,linked_epoch_sigma_rad,cvs[ref]*Q/2)
             Q=linked_model.covariance
         white=MaskWhitening(Q,max_bytes=max(8*t*t+256,32*1024**2)); temporal=TemporalProjector(pairs,Q,n_epochs=ne,reference=ref_epoch)
-        tester=TemporalHypothesisTest(pairs,Q,n_epochs=ne,alpha=temporal_alpha,max_cycles=temporal_max_cycles,min_gap=temporal_min_gap,cache_bytes=min(free//8,32*1024**2),max_errors=temporal_max_errors,max_hypotheses=temporal_max_hypotheses) if temporal_qc!='off' else None
+        tester=TemporalHypothesisTest(pairs,Q,n_epochs=ne,alpha=temporal_alpha,max_cycles=temporal_max_cycles,min_gap=temporal_min_gap,cache_bytes=min(free//8,32*1024**2),max_errors=temporal_max_errors,max_hypotheses=temporal_max_hypotheses,integer_kernel=temporal_integer_kernel) if temporal_qc!='off' else None
         eligible=(flag==0) if anchor_policy=='unflagged' else np.isin(flag,[0,1])
         eligible &= np.isfinite(ppar).all(axis=1)&(np.abs(ppar[:,0]+rh)<=config.max_abs_node_height_m); eligible[ref]=False
         anchor_ids=np.flatnonzero(eligible)
@@ -179,7 +164,7 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
                     pst=ds('height_corrected_los_std_mm',(total,ne)); ast=ds('aps_prediction_std_mm',(total,ne))
                     f.attrs['uncertainty_interpretation']='conditional pre-APS BLUE measurement standard deviation and separate conditional APS prediction standard deviation; cross covariance not modeled; not total corrected LOS uncertainty'
                     ac=ds('integer_anchor_count',(total,),'i4',0); nc=ds('consensus_ifg_count',(total,),'i4',0); fc=ds('conflicting_ifg_count',(total,),'i4',0); tdof=ds('temporal_redundancy',(total,),'i4',0); fitr=ds('physical_residual_rms_rad',(total,))
-                    f.attrs.update(temporal_qc=temporal_qc,temporal_alpha=temporal_alpha,temporal_max_cycles=temporal_max_cycles,temporal_min_gap=temporal_min_gap,temporal_max_errors=temporal_max_errors,temporal_max_hypotheses=temporal_max_hypotheses,
+                    f.attrs.update(temporal_qc=temporal_qc,temporal_alpha=temporal_alpha,temporal_max_cycles=temporal_max_cycles,temporal_min_gap=temporal_min_gap,temporal_max_errors=temporal_max_errors,temporal_max_hypotheses=temporal_max_hypotheses,temporal_integer_kernel=temporal_integer_kernel,
                         temporal_qc_interpretation='conditional closure diagnostics; proposed integer changes not applied; reject mode excludes nonpassing DS targets',temporal_qc_codes='0: null passes; 1: unique tested bounded alternative; 2: failed or ambiguous; 3: no redundancy; 4: hypothesis cap; 255: not tested')
                     qs=ds('temporal_qc_status',(total,),'u1',255); qd=ds('temporal_qc_dof',(total,),'i4',0); qi=ds('temporal_qc_candidate_ifg',(total,),'i4',-1); qk=ds('temporal_qc_candidate_cycles',(total,),'i4',0)
                     qix=ds('temporal_qc_candidate_ifgs',(total,2),'i4',-1); qvec=ds('temporal_qc_candidate_cycle_vector',(total,2),'i4',0); qhyp=ds('temporal_qc_hypotheses',(total,),'i8',0)
@@ -229,12 +214,14 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
                             stat[p]=8; pars[p]=result.parameters; cov[p]=result.covariance; fitr[p]=result.residual_rms_rad; ri[p]=result.relative_ifg; hi[p]=result.height_corrected_ifg; phase[p]=z
                         if b0==0 or b1==n or (b0//block)%20==0: print(f'[DENSIFY] {b1}/{n} DS targets',flush=True)
                     # No target contributes to its own APS or to other DS targets.
+                    spatial=SpatialAPSProjector(pxy,apseligible,xy,pxy[ref],apscfg,cache_bytes=min(256*1024**2,free//8),workers=budget.cpu_threads,block=block)
                     for j in range(ne):
                         z=phase[nr:,j]; observed=np.isfinite(z)
                         if not np.isfinite(c['acquisition_phase_rad'][ref,j]): p=np.full(n,np.nan); v=p.copy(); count=np.zeros(n,'i4')
                         elif j==ref_epoch: p=np.where(observed,0.,np.nan); v=p.copy(); count=np.zeros(n,'i4')
-                        else: p,v,count=predict_new_targets(pxy,np.asarray(res[j]),apseligible,xy,observed,pxy[ref],apscfg,workers=budget.cpu_threads,block=block)
+                        else: p,v,count=spatial.predict(np.asarray(res[j]),observed)
                         aps[nr:,j]=p; var[nr:,j]=v; cnt[nr:,j]=count; los[nr:,j]=(z-p)*factor; ast[nr:,j]=np.sqrt(v)*abs(factor)
+                    f.attrs.update(spatial_cache_hits=spatial.hits,spatial_cache_misses=spatial.misses,spatial_cache_streamed=spatial.streamed)
                     accepted=0
                     for b0 in range(0,n,block):
                         b1=min(n,b0+block); y=los[nr+b0:nr+b1]; codes=stat[nr+b0:nr+b1]

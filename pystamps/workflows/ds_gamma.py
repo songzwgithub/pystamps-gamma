@@ -14,7 +14,7 @@ from pystamps.core import RasterWindow
 from pystamps.runtime.resources import ResourceBudget
 from pystamps.scatterers.homogeneity import select_homogeneous_samples, sample_covariance
 from pystamps.scatterers.phase_linking import link_covariance
-from pystamps.scatterers.emi import link_emi,phase_model_score
+from pystamps.scatterers.emi import link_emi,link_emi_samples,phase_model_score
 
 
 def link_gamma_targets(project, rows, cols, output, *, phase_aligned, max_ks,
@@ -92,12 +92,12 @@ def link_gamma_targets(project, rows, cols, output, *, phase_aligned, max_ks,
                     selected=select_homogeneous_samples(z,center,max_ks=max_ks,min_samples=min_samples,backend=backend,threads=1)
                     c_out[q]=selected.sum()
                     if c_out[q]==0: continue
-                    cov=sample_covariance(z[selected],budget=sub)
                     if estimator=='emi':
-                        result=link_emi(cov,reference=reference,regularization=emi_regularization)
+                        result=link_emi_samples(z[selected],reference=reference,regularization=emi_regularization,budget=sub)
                         z_out[q]=result.phasor; f_out[q]=result.dominant_fraction; g_out[q]=result.eigen_gap
                         score_out[q]=result.model_score; status_out[q]=result.status
                     else:
+                        cov=sample_covariance(z[selected],budget=sub)
                         result=link_covariance(cov[None,:,:],reference=reference,budget=sub)
                         z_out[q]=result.phasor[0]; f_out[q]=result.dominant_fraction[0]; g_out[q]=result.eigen_gap[0]
                         diag=cov.diagonal().real

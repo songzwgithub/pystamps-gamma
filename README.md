@@ -810,3 +810,7 @@ See [S06 documentation](docs/V2_S06_INTEGER_STOCHASTIC.md) for connected conflic
 ## S07: minimum-variance differential APS and linked DS observation
 
 See [S07 documentation](docs/V2_S07_JOINT_PSDS_APS.md) for joint differential kriging, robust pooled residual variograms and optional linked DS GLS.
+
+## S08: optimized geodetic kernels
+
+See [S08 documentation](docs/V2_S08_KERNELS.md) for exact GLS, spatial APS, EMI and native integer optimizations and reproducible kernel benchmarks.

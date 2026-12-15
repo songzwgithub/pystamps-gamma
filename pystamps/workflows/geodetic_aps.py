@@ -6,7 +6,7 @@ import tempfile
 import shutil
 import h5py
 import numpy as np
-from pystamps.corrections.atmosphere.geodetic_aps import APSConfig, deformation_design, temporal_atmosphere_residual, predict_epoch
+from pystamps.corrections.atmosphere.geodetic_aps import APSConfig, deformation_design, temporal_atmosphere_residual, predict_epoch, SpatialAPSProjector
 from pystamps.runtime.resources import ResourceBudget
 from pystamps.estimation.aps_temporal_cache import APSResidualProjector
 
@@ -35,7 +35,8 @@ def correct_geodetic_aps(network_path,output,*,config,budget=None,scratch_dir=No
         if free<max(1024**2,128*t): raise MemoryError('APS metadata/workspace exceeds budget')
         cache_bytes=min(32*1024**2,free//4)
         projector=APSResidualProjector(dates,ref_epoch,A,config,cache_bytes=cache_bytes)
-        block=max(1,min(512,(free-cache_bytes)//(128*t)))
+        spatial_cache_bytes=min(256*1024**2,free//4)
+        block=max(1,min(512,(free-cache_bytes-spatial_cache_bytes)//(128*t)))
         with tempfile.TemporaryDirectory(prefix='pystamps-aps-',dir=scratch_dir) as td:
             if shutil.disk_usage(td).free<24*n*t+1024**2: raise OSError('insufficient APS scratch')
             residual=np.memmap(Path(td)/'residual',mode='w+',dtype='f8',shape=(t,n))
@@ -54,6 +55,7 @@ def correct_geodetic_aps(network_path,output,*,config,budget=None,scratch_dir=No
                 calibration=fit_pooled_variogram(xy,residual,eligible,ref_epoch,config,work_bytes=free-cache_bytes)
                 config=replace(config,range_m=calibration.range_m,sill_rad2=calibration.sill_rad2,nugget_rad2=calibration.nugget_rad2)
                 print(f'[APS_VARIOGRAM] range={config.range_m:.3f} m; sill={config.sill_rad2:.6g}; nugget={config.nugget_rad2:.6g}',flush=True)
+            spatial=SpatialAPSProjector(xy,eligible,xy,xy[ref],config,reference_index=ref,cache_bytes=spatial_cache_bytes,workers=budget.cpu_threads,block=block)
             fd,name=tempfile.mkstemp(prefix=out.name+'.',suffix='.tmp',dir=out.parent); os.close(fd); tmp=Path(name)
             try:
                 with h5py.File(tmp,'w') as o:
@@ -89,9 +91,10 @@ def correct_geodetic_aps(network_path,output,*,config,budget=None,scratch_dir=No
                         if j==ref_epoch:
                             p=np.where(observed,0.,np.nan); v=p.copy(); c=np.zeros(n,'i4')
                         else:
-                            p,v,c=predict_epoch(xy,np.asarray(residual[j]),eligible,observed,ref,config,workers=budget.cpu_threads,block=block)
+                            p,v,c=spatial.predict(np.asarray(residual[j]),observed)
                         z=y-p; aps[:,j]=p; var[:,j]=v; cnt[:,j]=c; corr[:,j]=z; los[:,j]=z*factor; valid[:,j]=np.isfinite(z)
                         if j==0 or j+1==t or (j+1)%20==0: print(f'[APS] {j+1}/{t} epochs',flush=True)
+                    o.attrs.update(spatial_cache_hits=spatial.hits,spatial_cache_misses=spatial.misses,spatial_cache_streamed=spatial.streamed)
                     # Keep conditional pre-APS and spatial APS uncertainties separate.
                     o.attrs['uncertainty_interpretation']='pre-APS propagated BLUE noise and conditional APS prediction standard deviations are separate; no total corrected LOS uncertainty claimed'
                     ast=ds('aps_prediction_std_mm'); pst=ds('height_corrected_los_std_mm')

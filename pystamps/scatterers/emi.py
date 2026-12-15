@@ -32,7 +32,36 @@ def link_emi(covariance,*,reference=0,regularization=0.1):
     if np.any(diag<=0): raise ValueError('positive covariance diagonal required')
     C=C/np.sqrt(diag[:,None]*diag[None,:]); lam=np.linalg.eigvalsh(C)
     if lam[0]<-1e-8*max(1.,lam[-1]): raise ValueError('covariance is not PSD')
-    fraction=float(lam[-1]/lam.sum()); nan=np.full(len(C),np.nan+1j*np.nan,dtype=np.complex64)
+    return _solve_emi(C,float(lam[-1]/lam.sum()),reference,regularization)
+
+
+def link_emi_samples(samples,*,reference=0,regularization=0.1,budget=None):
+    """Use the exact sample Gram spectrum for the coherence quality metric.
+
+    If L<T, nonzero eigenvalues of normalized sample coherence (T x T)
+    equal those of its L x L Gram matrix. Positive semidefiniteness follows
+    from the sample factorization. The actual EMI matrix and its eigensolve
+    are unchanged, including degeneracy and magnitude-matrix checks.
+    """
+    from pystamps.scatterers.homogeneity import sample_covariance
+    z=np.asarray(samples)
+    C=sample_covariance(z,budget=budget)
+    n,t=z.shape
+    if not 0<=reference<t or not np.isfinite(regularization) or not 0<=regularization<1:
+        raise ValueError('invalid EMI reference or shrinkage')
+    if n>=t:
+        return link_emi(C,reference=reference,regularization=regularization)
+    diag=C.diagonal().real
+    if not np.isfinite(C).all() or np.any(diag<=0): raise ValueError('finite positive covariance diagonal required')
+    C=C/np.sqrt(diag[:,None]*diag[None,:])
+    B=z.astype(np.complex128,copy=False)/np.sqrt(n*diag)[None,:]
+    gram=B@B.conj().T
+    fraction=float(np.linalg.eigvalsh(gram)[-1]/np.trace(C).real)
+    return _solve_emi(C,fraction,reference,regularization)
+
+
+def _solve_emi(C,fraction,reference,regularization):
+    nan=np.full(len(C),np.nan+1j*np.nan,dtype=np.complex64)
     R=(1-regularization)*C+regularization*np.eye(len(C)); mag=np.abs(R)
     try:
         inv=cho_solve(cho_factor(mag,lower=True),np.eye(len(C)))

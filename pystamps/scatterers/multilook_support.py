@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 from pystamps.scatterers.homogeneity import select_homogeneous_samples, sample_covariance
 from pystamps.scatterers.phase_linking import link_covariance
-from pystamps.scatterers.emi import link_emi, phase_model_score
+from pystamps.scatterers.emi import link_emi, link_emi_samples, phase_model_score
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,10 +37,10 @@ def link_footprint(slc, *, reference, max_ks, min_samples, min_support_fraction,
     count=int(keep.sum())
     if count<min_samples or count/(h*w)<min_support_fraction:
         return SupportLink(nan,count,np.nan,np.nan,1)
-    C=sample_covariance(samples[keep],budget=budget)
     if estimator=='emi':
-        r=link_emi(C,reference=reference,regularization=regularization)
+        r=link_emi_samples(samples[keep],reference=reference,regularization=regularization,budget=budget)
         return SupportLink(r.phasor,count,r.model_score,r.dominant_fraction,0 if r.status==0 else 2)
+    C=sample_covariance(samples[keep],budget=budget)
     r=link_covariance(C[None],reference=reference,budget=budget)
     z=r.phasor[0]; d=C.diagonal().real
     score=phase_model_score(C/np.sqrt(d[:,None]*d[None,:]),z)

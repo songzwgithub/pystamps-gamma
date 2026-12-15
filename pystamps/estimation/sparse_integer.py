@@ -13,7 +13,7 @@ class SparseIntegerSearch:
     capped: bool
 
 
-def sparse_integer_search(gradient, norms, gram_column, *, max_cycles=2, max_errors=2, max_hypotheses=1000000):
+def sparse_integer_search(gradient, norms, gram_column, *, max_cycles=2, max_errors=2, max_hypotheses=1000000, pair_scan=None):
     """Maximize -2 d'g-d'Gd over 1/2 nonzero integer cycle corrections.
 
     gram_column(i) returns the ith column of the *projected* Gram matrix.
@@ -39,7 +39,13 @@ def sparse_integer_search(gradient, norms, gram_column, *, max_cycles=2, max_err
         else: runner=max(runner,val)
     single=-2*g[ix,None]*d-d*d*n[ix,None]
     offer(single,lambda rc:((int(ix[rc[0]]),),(int(c[rc[1]]),)))
-    if max_errors==2:
+    if max_errors==2 and len(ix)>=2 and pair_scan is not None:
+        val,second,a,b,ci,cj=pair_scan(ix,single,d)
+        if val>best:
+            runner=max(best,second,runner); best=val
+            bi=(int(ix[a]),int(ix[b])); bc=(int(c[ci]),int(c[cj]))
+        else: runner=max(runner,val)
+    elif max_errors==2:
         for a,i in enumerate(ix[:-1]):
             others=ix[a+1:]; cross=np.asarray(gram_column(int(i)),dtype=float)[others]
             vals=single[a,None,:,None]+single[a+1:,:,None].transpose(0,2,1)-2*cross[:,None,None]*d[None,:,None]*d[None,None,:]
