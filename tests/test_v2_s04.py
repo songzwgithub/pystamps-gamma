@@ -151,6 +151,20 @@ def test_real_gamma_support_and_densification(tmp_path,ds_observation):
         np.testing.assert_allclose(f['aps_corrected_los_mm'][n],(vel[n]-vel[0])*day,atol=3e-5)
         np.testing.assert_allclose(f['deformation_model_parameters_mm'][n,0],vel[n]-vel[0],atol=3e-5)
         assert np.isnan(f['aps_corrected_los_mm'][n+1]).all() and f['integer_anchor_count'][n]>=2
+    from importlib.util import find_spec
+    if find_spec('threadpoolctl') is not None:
+        support2=tmp_path/'support_threaded.h5'; out2=tmp_path/'psds_threaded.h5'
+        parallel_budget=ResourceBudget(2,128*1024**2)
+        # Put both targets in a single tile to exercise simultaneous footprint work.
+        prepare_ds_support(p,rows[n:],cols[n:],xy[n:],support2,xy_crs='EPSG:32650',range_looks=10,azimuth_looks=2,reference_epoch=ref,phase_aligned=True,phase_sign=1,max_ks=.2,max_mismatch_rad=.2,min_samples=8,min_support_fraction=.5,backend='python',tile_size=10,budget=parallel_budget,parallel_backend='threads')
+        densify_geodetic(p,src,aps,support2,out2,config=cfg,max_anchor_distance_m=3000.,neighbors=5,min_anchors=2,budget=parallel_budget,ds_observation=ds_observation,linked_epoch_sigma_rad=.05 if ds_observation=='linked' else None,parallel_backend='threads')
+        for original,updated in ((support,support2),(out,out2)):
+            with h5py.File(original) as serial,h5py.File(updated) as parallel:
+                assert set(serial)==set(parallel)
+                for key in serial:
+                    x,y=serial[key][:],parallel[key][:]
+                    if x.dtype.kind in 'fc': np.testing.assert_allclose(x,y,rtol=1e-7,atol=1e-8,equal_nan=True,err_msg=key)
+                    else: np.testing.assert_array_equal(x,y,err_msg=key)
     # Metadata mismatch must block reuse, even though axes still agree.
     p.source.rslc_tab.write_text('changed')
     with pytest.raises(ValueError,match='unchanged GAMMA'):
@@ -161,9 +175,9 @@ def test_application_new_profile_and_dependencies(tmp_path):
     from pystamps.workflows.application import select_steps,task_args,DEPS,NETWORK,APS,SUPPORT,DENSIFY,_validate_research_argv
     assert select_steps('geodetic-psi')[-1]==APS
     assert select_steps('geodetic-psds')[-2:]==(SUPPORT,DENSIFY) and DEPS[DENSIFY]==(NETWORK,APS,SUPPORT)
-    raw={'network_adjustment':{'output':'net.h5'},'geodetic_aps':{'output':'aps.h5'},'ds_support':{'input':'points.npz','output':'support.h5','method':'footprint_emi_ks','xy_crs':'EPSG:32650','range_looks':10,'azimuth_looks':2,'reference_epoch':0,'phase_aligned':True,'phase_sign':1,'max_ks':.2,'max_mismatch_rad':.3},'geodetic_densification':{'method':'integer_consensus_gls','output':'combined.h5','max_anchor_distance_m':3000.,'height_bound_m':12.,'height_step_m':.5,'velocity_bound_mm_yr':30.,'velocity_step_mm_yr':1.,'max_abs_node_height_m':15.},'adaptive_resources':{'work_mib':128}}
-    argv,inputs,out=task_args(raw,SUPPORT,tmp_path,tmp_path,tmp_path/'gamma'); assert argv[0]=='geodetic-support' and argv[argv.index('--estimator')+1]=='emi'; _validate_research_argv(argv)
-    argv,inputs,out=task_args(raw,DENSIFY,tmp_path,tmp_path,tmp_path/'gamma'); assert argv[0]=='geodetic-densify' and inputs==[tmp_path/x for x in ('net.h5','aps.h5','support.h5')]; _validate_research_argv(argv)
+    raw={'network_adjustment':{'output':'net.h5'},'geodetic_aps':{'output':'aps.h5'},'ds_support':{'input':'points.npz','output':'support.h5','method':'footprint_emi_ks','parallel_backend':'threads','xy_crs':'EPSG:32650','range_looks':10,'azimuth_looks':2,'reference_epoch':0,'phase_aligned':True,'phase_sign':1,'max_ks':.2,'max_mismatch_rad':.3},'geodetic_densification':{'method':'integer_consensus_gls','parallel_backend':'serial','output':'combined.h5','max_anchor_distance_m':3000.,'height_bound_m':12.,'height_step_m':.5,'velocity_bound_mm_yr':30.,'velocity_step_mm_yr':1.,'max_abs_node_height_m':15.},'adaptive_resources':{'work_mib':128}}
+    argv,inputs,out=task_args(raw,SUPPORT,tmp_path,tmp_path,tmp_path/'gamma'); assert argv[0]=='geodetic-support' and argv[argv.index('--estimator')+1]=='emi' and argv[argv.index('--parallel-backend')+1]=='threads'; _validate_research_argv(argv)
+    argv,inputs,out=task_args(raw,DENSIFY,tmp_path,tmp_path,tmp_path/'gamma'); assert argv[0]=='geodetic-densify' and argv[argv.index('--parallel-backend')+1]=='serial' and inputs==[tmp_path/x for x in ('net.h5','aps.h5','support.h5')]; _validate_research_argv(argv)
 
 
 def test_temporal_integer_loop_gate():

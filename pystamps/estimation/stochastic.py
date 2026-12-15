@@ -1,6 +1,7 @@
 """IFG covariance from explicit acquisition and independent IFG noise terms."""
 from __future__ import annotations
 from collections import OrderedDict
+from threading import RLock
 import numpy as np
 from scipy.linalg import cholesky, solve_triangular
 
@@ -37,9 +38,13 @@ class MaskWhitening:
         if self.q.ndim!=2 or self.q.shape[0]!=self.q.shape[1] or not np.isfinite(self.q).all() or not np.allclose(self.q,self.q.T,rtol=1e-10,atol=1e-12):
             raise ValueError('finite symmetric covariance required')
         if max_bytes<8*self.q.size: raise MemoryError('whitening cache too small for one full factor')
-        self.max_bytes=int(max_bytes); self.cache=OrderedDict(); self.bytes=0
+        self.max_bytes=int(max_bytes); self.cache=OrderedDict(); self.bytes=0; self._lock=RLock()
 
     def factor(self,valid):
+        with self._lock:
+            return self._factor(valid)
+
+    def _factor(self,valid):
         valid=np.asarray(valid,dtype=bool)
         if valid.shape!=(len(self.q),) or not valid.any(): raise ValueError('invalid observation mask')
         key=np.packbits(valid).tobytes()

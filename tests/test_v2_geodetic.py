@@ -119,6 +119,18 @@ def test_real_gamma_geometry_and_arc_product(tmp_path):
     out=estimate_gamma_geodetic_arcs(p,rows,cols,np.array([[0.,0.],[10.,0.],[20.,0.]]),np.ones(3),tmp_path/'arcs.h5',
         config=cfg,cell_m=100,reference_point_id=0,max_arc_m=100,topo_sign=1,los_sign=-1,phase_geometry_confirmed=True,
         epoch_sigma_rad=.05,ifg_sigma_rad=.05,xy_crs='EPSG:32650',neighbors=2,budget=ResourceBudget(1,64*1024**2))
+    # Compare complete datasets with the threaded path, including missing masks.
+    from importlib.util import find_spec
+    if find_spec('threadpoolctl') is not None:
+        other=estimate_gamma_geodetic_arcs(p,rows,cols,np.array([[0.,0.],[10.,0.],[20.,0.]]),np.ones(3),tmp_path/'arcs_threaded.h5',
+            config=cfg,cell_m=100,reference_point_id=0,max_arc_m=100,topo_sign=1,los_sign=-1,phase_geometry_confirmed=True,
+            epoch_sigma_rad=.05,ifg_sigma_rad=.05,xy_crs='EPSG:32650',neighbors=2,budget=ResourceBudget(2,64*1024**2),parallel_backend='threads')
+        with h5py.File(out) as serial,h5py.File(other) as parallel:
+            assert set(serial)==set(parallel)
+            for key in serial:
+                x,y=serial[key][:],parallel[key][:]
+                if x.dtype.kind in 'fc': np.testing.assert_allclose(x,y,rtol=1e-9,atol=1e-9,equal_nan=True,err_msg=key)
+                else: np.testing.assert_array_equal(x,y,err_msg=key)
     with h5py.File(out) as f:
         u,v=f['edges'][:].T
         assert f.attrs['schema']=='pystamps.geodetic_arcs.v1' and f.attrs['accepted_arc_count']==3
@@ -135,6 +147,7 @@ def test_geodetic_application_plan(tmp_path):
 paths: {work_dir: work, data_dir: ../gamma}
 geodetic:
   input: points.npz
+  parallel_backend: threads
   phase_geometry_confirmed: true
   xy_crs: EPSG:32650
   topo_sign: 1
@@ -154,4 +167,5 @@ geodetic:
     base,work,data=project_locations(raw,path); argv,inputs,out=task_args(raw,GEODETIC,base,work,data)
     assert argv[0]=='geodetic-arcs' and '--phase-geometry-confirmed' in argv and '--height-bound-m' in argv
     assert out==work/'research/geodetic_arcs.h5'
+    assert argv[argv.index('--parallel-backend')+1]=='threads'
     _validate_research_argv(argv)

@@ -14,9 +14,10 @@ import h5py
 import numpy as np
 from pystamps.io.gamma.geodetic_geometry import GammaArcGeometry
 from pystamps.estimation.stochastic import ifg_covariance, MaskWhitening, ScaledWhitening, point_variance_scales
-from pystamps.phase.geodetic_arc import ArcFitConfig, fit_geodetic_arc, MISSING_INTEGER, STATUS
+from pystamps.phase.geodetic_arc import ArcFitConfig, ArcVelocityGrid, fit_geodetic_arc, MISSING_INTEGER, STATUS
 from pystamps.network.control import build_control_network
 from pystamps.runtime.resources import ResourceBudget
+from pystamps.runtime.parallel import plan_parallel, ParallelTasks
 
 
 def estimate_gamma_geodetic_arcs(project, rows, cols, xy_m, quality, output, *,
@@ -24,7 +25,7 @@ def estimate_gamma_geodetic_arcs(project, rows, cols, xy_m, quality, output, *,
          topo_sign, los_sign, phase_geometry_confirmed, epoch_sigma_rad, ifg_sigma_rad,
          xy_crs, geometry_epoch=0, range_looks=None, azimuth_looks=None,
          neighbors=6, per_cell=4, min_quality=0., budget=None, scratch_dir=None,
-         epoch_valid=None, amplitude_break_count=None, quality_source="external", point_variance_scale=None):
+         epoch_valid=None, amplitude_break_count=None, quality_source="external", point_variance_scale=None, parallel_backend="serial"):
     budget=budget or ResourceBudget.detect(work_bytes=1024**3)
     rows=np.asarray(rows); cols=np.asarray(cols); xy=np.asarray(xy_m,dtype=float); quality=np.asarray(quality,dtype=float)
     n=len(xy); variance_scales=point_variance_scales(point_variance_scale,n)
@@ -61,10 +62,13 @@ def estimate_gamma_geodetic_arcs(project, rows, cols, xy_m, quality, output, *,
     reserve=192*n+256*nr+96*m+80*t*t+256*t+(epoch_valid.nbytes if epoch_valid is not None else 0)
     fit_bytes=128*(nh*t+t*nv+nh*nv)+64*t*t
     cache_bytes=max(8*t*t,min(32*1024**2,budget.work_bytes//8))
-    free=budget.work_bytes-reserve-fit_bytes-cache_bytes
-    if free<max(128*nr,128*t): raise MemoryError('geometry/covariance/grid exceeds working budget; reduce control density or grid')
+    velocity_grid_bytes=ArcVelocityGrid.estimate_bytes(t,config)
+    plan=plan_parallel(budget,fixed_bytes=reserve+cache_bytes+velocity_grid_bytes,per_worker_bytes=fit_bytes+256*t+8*t*t,
+        min_shared_bytes=max(128*nr,128*t),max_tasks=min(m,512),backend=parallel_backend)
+    free=plan.remaining_bytes
     Q,se,si=ifg_covariance(len(dates),pairs,epoch_sigma_rad,ifg_sigma_rad)
     whitening=MaskWhitening(2*Q,max_bytes=cache_bytes)
+    velocity_grid=ArcVelocityGrid(geometry.velocity_rad_per_mm_yr,config,work_bytes=velocity_grid_bytes)
     # Bound I/O row blocks and HDF5 chunks. Dense histories stay on disk.
     block=min(m,512,max(1,free//max(1,128*t)))
     order=np.lexsort((cols[ids],rows[ids])); rr=rows[ids][order]; cc=cols[ids][order]
@@ -86,7 +90,8 @@ def estimate_gamma_geodetic_arcs(project, rows, cols, xy_m, quality, output, *,
                     p=np.full(nr,np.nan,dtype=np.float32); p[ok]=np.angle(z[ok])
                     node[order,j]=p; hc[:,j]=geometry.height_column(j)
                 node.flush(); hc.flush()
-                with h5py.File(tmpout,'w') as f:
+                with ParallelTasks(plan) as tasks, h5py.File(tmpout,'w') as f:
+                    f.attrs.update(tasks.metadata())
                     f.attrs.update(schema='pystamps.geodetic_arcs.v1',status='arc_estimation_only',
                         phase_orientation='directed GAMMA DIFF; arc=v-u; no free IFG offset',
                         parameter_names='relative_residual_height_m,relative_los_velocity_mm_yr',
@@ -133,7 +138,9 @@ def estimate_gamma_geodetic_arcs(project, rows, cols, xy_m, quality, output, *,
                         diff=np.asarray(node[v],dtype=float)-np.asarray(node[u],dtype=float)
                         diff=(diff+np.pi)%(2*np.pi)-np.pi
                         hu=hc[u]; hv=hc[v]
-                        fits=[fit_geodetic_arc(diff[i],hu[i],hv[i],geometry.velocity_rad_per_mm_yr,ScaledWhitening(whitening,(vs[u[i]]+vs[v[i]])/2),config,work_bytes=fit_bytes) for i in range(len(e))]
+                        def fit_one(i):
+                            return fit_geodetic_arc(diff[i],hu[i],hv[i],geometry.velocity_rad_per_mm_yr,ScaledWhitening(whitening,(vs[u[i]]+vs[v[i]])/2),config,work_bytes=fit_bytes,velocity_grid=velocity_grid)
+                        fits=list(tasks.map(fit_one,range(len(e))))
                         sl=slice(a,b); params[sl]=[x.parameters for x in fits]; pcov[sl]=[x.covariance for x in fits]
                         ints[sl]=[x.integers for x in fits]; valid[sl]=[x.valid for x in fits]
                         unwrapped[sl]=[x.unwrapped for x in fits]; residual[sl]=[x.residual for x in fits]

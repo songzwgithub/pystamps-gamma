@@ -4,10 +4,10 @@ import numpy as np
 from pystamps.phase.geodetic_arc import ArcFitConfig
 from pystamps.runtime.resources import ResourceBudget
 
-SUPPORT_OPTIONS=('xy_crs','range_looks','azimuth_looks','reference_epoch','phase_aligned','phase_sign','max_ks','max_mismatch_rad','min_match_fraction','min_samples','min_support_fraction','min_model_score','emi_regularization','backend','tile_size')
+SUPPORT_OPTIONS=('xy_crs','range_looks','azimuth_looks','reference_epoch','phase_aligned','phase_sign','max_ks','max_mismatch_rad','min_match_fraction','min_samples','min_support_fraction','min_model_score','emi_regularization','backend','tile_size','parallel_backend')
 SUPPORT_REQUIRED=('xy_crs','range_looks','azimuth_looks','reference_epoch','phase_aligned','phase_sign','max_ks','max_mismatch_rad')
 FIT_OPTIONS=tuple(f.name for f in fields(ArcFitConfig) if f.name!='max_geometry_error_rad')
-DENSIFY_OPTIONS=('max_anchor_distance_m','neighbors','min_anchors','min_consensus_fraction','min_temporal_redundancy','max_temporal_rms_rad','max_fit_rms_rad','anchor_policy','scratch_dir','temporal_qc','temporal_alpha','temporal_max_cycles','temporal_min_gap','temporal_max_errors','temporal_max_hypotheses','temporal_integer_kernel','ds_observation','linked_epoch_sigma_rad','max_linked_geometry_error_rad',*FIT_OPTIONS)
+DENSIFY_OPTIONS=('max_anchor_distance_m','neighbors','min_anchors','min_consensus_fraction','min_temporal_redundancy','max_temporal_rms_rad','max_fit_rms_rad','anchor_policy','scratch_dir','temporal_qc','temporal_alpha','temporal_max_cycles','temporal_min_gap','temporal_max_errors','temporal_max_hypotheses','temporal_integer_kernel','ds_observation','linked_epoch_sigma_rad','max_linked_geometry_error_rad','parallel_backend',*FIT_OPTIONS)
 DENSIFY_REQUIRED=('max_anchor_distance_m',*(f.name for f in fields(ArcFitConfig) if f.default is MISSING))
 
 
@@ -41,7 +41,7 @@ def register_densify_commands(subparsers):
         else: kw['default']=f.default
         p.add_argument('--'+f.name.replace('_','-'),**kw)
     for key in ('geodetic-support','geodetic-densify'):
-        q=subparsers.choices[key]; q.add_argument('--cpu-threads',type=int); q.add_argument('--work-mib',type=int,default=1024)
+        q=subparsers.choices[key]; q.add_argument('--parallel-backend',choices=('auto','serial','threads'),default='auto' if key=='geodetic-support' else 'serial'); q.add_argument('--cpu-threads',type=int); q.add_argument('--work-mib',type=int,default=1024)
 
 
 def run_densify_command(args):

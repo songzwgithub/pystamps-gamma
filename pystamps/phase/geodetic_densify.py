@@ -45,7 +45,7 @@ def integer_consensus(proposals,raw_relative,*,min_anchors):
 def fit_target(raw,linked,matched,reference_raw,target_height_coeff,reference_height_coeff,
                anchor_relative,anchor_height_coeff,anchor_abs_heights,velocity_coeff,whitening,config,*,
                reference_height_m,min_anchors=2,min_consensus_fraction=0.75,max_mismatch_rad=0.5,
-               max_fit_rms_rad=2.,work_bytes=64*1024**2):
+               max_fit_rms_rad=2.,work_bytes=64*1024**2,velocity_grid=None):
     raw=np.asarray(raw,dtype=float); linked=np.asarray(linked,dtype=float); match=np.asarray(matched,dtype=bool)
     ref=np.asarray(reference_raw,dtype=float); h=np.asarray(target_height_coeff,dtype=float); hr=np.asarray(reference_height_coeff,dtype=float)
     ar=np.asarray(anchor_relative,dtype=float); ah=np.asarray(anchor_height_coeff,dtype=float); ha=np.asarray(anchor_abs_heights,dtype=float); v=np.asarray(velocity_coeff,dtype=float)
@@ -68,7 +68,7 @@ def fit_target(raw,linked,matched,reference_raw,target_height_coeff,reference_he
         phase=wrap(linked-ref-ar[i]-offset); phase[~good]=np.nan
         # Target-reference covariance is a search metric for target-anchor
         # proposals; it is the supplied observation covariance for final GLS.
-        f=fit_geodetic_arc(phase,h,h,v,whitening,config,work_bytes=work_bytes)
+        f=fit_geodetic_arc(phase,h,h,v,whitening,config,work_bytes=work_bytes,velocity_grid=velocity_grid)
         if f.status!=0: continue
         pred=ar[i]+f.unwrapped+offset
         k=np.rint((pred-raw_rel)/CYCLE)

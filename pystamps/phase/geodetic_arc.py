@@ -75,7 +75,32 @@ class GeodeticArcFit:
     dof: int
 
 
-def fit_geodetic_arc(wrapped, height_u, height_v, velocity, whitening, config, *, work_bytes=64*1024**2):
+class ArcVelocityGrid:
+    """Immutable velocity phase table shared by arcs on the same IFG axis.
+
+    This is exactly the original separable complex exponential evaluated once.
+    Caller reserves bytes separately from concurrent per-arc scratch.
+    """
+    @staticmethod
+    def estimate_bytes(n_ifgs,config):
+        nh,nv=config.grid_sizes()
+        return 64*n_ifgs*nv+16*(n_ifgs+nh+nv)
+
+    def __init__(self,velocity,config,*,work_bytes):
+        v=np.asarray(velocity,dtype=float)
+        if v.ndim!=1 or not np.isfinite(v).all(): raise ValueError('finite velocity coefficient vector required')
+        if self.estimate_bytes(len(v),config)>work_bytes: raise MemoryError('velocity grid exceeds reserved workspace')
+        self.config=config; self.velocity=v.copy(); self.h,self.vel=config.axes()
+        self.rhs=np.exp(-1j*self.velocity[:,None]*self.vel[None,:])
+        for a in (self.velocity,self.h,self.vel,self.rhs): a.setflags(write=False)
+
+    def values(self,velocity,config,valid):
+        if config!=self.config or not np.array_equal(velocity,self.velocity):
+            raise ValueError('velocity grid does not match arc config or IFG coefficients')
+        return self.h,self.vel,self.rhs if valid.all() else self.rhs[valid]
+
+
+def fit_geodetic_arc(wrapped, height_u, height_v, velocity, whitening, config, *, work_bytes=64*1024**2, velocity_grid=None):
     y=np.asarray(wrapped,dtype=float); hu=np.asarray(height_u,dtype=float); hv=np.asarray(height_v,dtype=float); v=np.asarray(velocity,dtype=float)
     if y.ndim!=1 or any(x.shape!=y.shape for x in (hu,hv,v)) or not np.isfinite(hu).all() or not np.isfinite(hv).all() or not np.isfinite(v).all():
         raise ValueError('aligned phase and finite geometry vectors required')
@@ -101,12 +126,15 @@ def fit_geodetic_arc(wrapped, height_u, height_v, velocity, whitening, config, *
     if not np.isfinite(condition) or condition>config.max_condition: return failed(2)
     pinv=(Vt.T/s)@U.T/scale[:,None]
     Q=(pinv@pinv.T)
-    h,vel=config.axes(); nh,nv=len(h),len(vel)
+    nh,nv=config.grid_sizes()
     # Separable exact per-arc grid: O(nh*nv*n), without a 3-D candidate tensor.
     need=128*(nh*n+n*nv+nh*nv)+64*n*n
     if need>work_bytes: raise MemoryError('per-arc grid/GLS scratch exceeds working budget')
+    if velocity_grid is None:
+        h,vel=config.axes(); rhs=np.exp(-1j*A[:,1,None]*vel[None,:])
+    else:
+        h,vel,rhs=velocity_grid.values(v,config,valid)
     lhs=np.exp(-1j*h[:,None]*A[None,:,0])*(w*np.exp(1j*phi))[None,:]
-    rhs=np.exp(-1j*A[:,1,None]*vel[None,:])
     score=(lhs@rhs).real
     # Distinct local maxima, with stable tie-breaking. Keep the number of
     # detected peaks so a capped search is visible in the product.

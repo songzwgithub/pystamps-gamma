@@ -7,6 +7,7 @@ import numpy as np
 from pystamps.core import RasterWindow
 from pystamps.io.gamma.geodetic_geometry import MultilookGrid
 from pystamps.runtime.resources import ResourceBudget
+from pystamps.runtime.parallel import plan_parallel, ParallelTasks
 from pystamps.io.gamma.source_identity import gamma_metadata_signature
 from pystamps.estimation.stochastic import point_variance_scales
 from pystamps.scatterers.multilook_support import link_footprint,directed_linked_ifgs,support_agreement
@@ -15,7 +16,7 @@ from pystamps.scatterers.multilook_support import link_footprint,directed_linked
 def prepare_ds_support(project,rows,cols,xy_m,output,*,xy_crs,range_looks,azimuth_looks,
         reference_epoch,phase_aligned,phase_sign,max_ks,max_mismatch_rad,min_match_fraction=0.75,
         min_samples=8,min_support_fraction=0.5,min_model_score=0.7,estimator='emi',
-        emi_regularization=0.1,backend='auto',tile_size=32,amplitude_scale=None,budget=None,point_variance_scale=None):
+        emi_regularization=0.1,backend='auto',tile_size=32,amplitude_scale=None,budget=None,point_variance_scale=None,parallel_backend="auto"):
     budget=budget or ResourceBudget.detect(work_bytes=1024**3)
     rows=np.asarray(rows); cols=np.asarray(cols); xy=np.asarray(xy_m,dtype=float)
     n=len(rows); variance_scales=point_variance_scales(point_variance_scale,n); dates=project.network.acquisitions.dates; pairs=project.network.pairs; t=len(dates); m=len(pairs)
@@ -39,11 +40,16 @@ def prepare_ds_support(project,rows,cols,xy_m,output,*,xy_crs,range_looks,azimut
     # Include source tile, per-cell work arrays and both output histories.
     footprint=range_looks*azimuth_looks
     kernel_bytes=768*t*t+256*footprint*t+1024**2
-    remaining=budget.work_bytes-kernel_bytes-192*n
     per_cell=32*footprint*t+128*(m+t)+256
+    # Reserve enough tile cells to expose outer parallelism where memory permits.
+    min_tile_cells=min(tile_size,4)**2
+    min_shared=per_cell*min_tile_cells if budget.work_bytes-192*n-kernel_bytes>=per_cell*min_tile_cells else per_cell
+    plan=plan_parallel(budget,fixed_bytes=192*n,per_worker_bytes=kernel_bytes,
+        min_shared_bytes=min_shared,max_tasks=min(n,tile_size**2),backend=parallel_backend)
+    remaining=plan.remaining_bytes
     tile=min(tile_size,int(np.sqrt(max(0,remaining)//per_cell)))
     if tile<1: raise MemoryError('footprint DS working budget too small')
-    sub=ResourceBudget(budget.cpu_threads,kernel_bytes)
+    sub=ResourceBudget(1,kernel_bytes)
     keys=np.column_stack((rows//tile,cols//tile)); order=np.lexsort((np.arange(n),keys[:,1],keys[:,0])); keys=keys[order]
     starts=np.r_[0,np.flatnonzero(np.any(keys[1:]!=keys[:-1],axis=1))+1,n]
     out=Path(output).resolve()
@@ -51,7 +57,8 @@ def prepare_ds_support(project,rows,cols,xy_m,output,*,xy_crs,range_looks,azimut
     if not out.parent.is_dir(): raise FileNotFoundError(out.parent)
     fd,name=tempfile.mkstemp(prefix=out.name+'.',suffix='.tmp',dir=out.parent); os.close(fd); tmp=Path(name)
     try:
-        with h5py.File(tmp,'w') as f:
+        with ParallelTasks(plan) as tasks, h5py.File(tmp,'w') as f:
+            f.attrs.update(tasks.metadata())
             f.attrs.update(schema='pystamps.geodetic_support.v1',status='linked_phase_and_diff_screening_only',
                 xy_crs=xy_crs,reference_epoch=reference_epoch,phase_sign=phase_sign,phase_aligned=True,source_metadata_signature=source_signature,
                 rslc_shape=grid.slc_shape,ifg_shape=grid.ifg_shape,range_looks=range_looks,azimuth_looks=azimuth_looks,
@@ -80,11 +87,12 @@ def prepare_ds_support(project,rows,cols,xy_m,output,*,xy_crs,range_looks,azimut
                 for j,reader in enumerate(diffs):
                     sample=reader.sample(rows[ids],cols[ids]); good=np.isfinite(sample)&(np.abs(sample)>0)
                     y[good,j]=np.angle(sample[good])
-                for k,i in enumerate(ids):
+                def link_one(i):
                     rr=(int(rows[i])-r0)*azimuth_looks; cc=(int(cols[i])-c0)*range_looks
-                    result=link_footprint(stack[rr:rr+azimuth_looks,cc:cc+range_looks],reference=reference_epoch,
+                    return link_footprint(stack[rr:rr+azimuth_looks,cc:cc+range_looks],reference=reference_epoch,
                         max_ks=max_ks,min_samples=min_samples,min_support_fraction=min_support_fraction,estimator=estimator,
                         regularization=emi_regularization,backend=backend,budget=sub)
+                for k,result in enumerate(tasks.map(link_one,ids)):
                     z[k]=result.phasor; cs[k]=result.shp_count; ms[k]=result.model_score; fs[k]=result.dominant_fraction; codes[k]=result.status
                 li=directed_linked_ifgs(z,pairs,sign=phase_sign); good,delta=support_agreement(y,li,max_mismatch_rad=max_mismatch_rad)
                 num=good.sum(axis=1); codes[(codes==0)&(~np.isfinite(ms)|(ms<min_model_score))]=3

@@ -8,11 +8,13 @@ import h5py
 import numpy as np
 from scipy.spatial import cKDTree
 from pystamps.phase.geodetic_densify import fit_target,wrap
+from pystamps.phase.geodetic_arc import ArcVelocityGrid
 from pystamps.estimation.stochastic import MaskWhitening, ScaledWhitening, point_variance_scales
 from pystamps.estimation.correlated_network import TemporalProjector
 from pystamps.corrections.atmosphere.geodetic_aps import APSConfig, deformation_design, temporal_atmosphere_residual,differential_prediction,SpatialAPSProjector
 from pystamps.io.gamma.geodetic_geometry import GammaArcGeometry
 from pystamps.runtime.resources import ResourceBudget
+from pystamps.runtime.parallel import plan_parallel, ParallelTasks
 from pystamps.io.gamma.source_identity import gamma_metadata_signature
 from pystamps.estimation.aps_temporal_cache import APSResidualProjector
 from pystamps.estimation.temporal_hypothesis import TemporalHypothesisTest
@@ -35,7 +37,7 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
                       max_anchor_distance_m,neighbors=6,min_anchors=2,min_consensus_fraction=0.75,
                       min_temporal_redundancy=1,max_temporal_rms_rad=.6,max_fit_rms_rad=2.,anchor_policy='unflagged',
                       budget=None,scratch_dir=None,temporal_qc="diagnose",temporal_alpha=.01,temporal_max_cycles=2,temporal_min_gap=9.,temporal_max_errors=1,temporal_max_hypotheses=1000000,temporal_integer_kernel="auto",
-                      ds_observation='raw_diff',linked_epoch_sigma_rad=None,max_linked_geometry_error_rad=.3):
+                      ds_observation='raw_diff',linked_epoch_sigma_rad=None,max_linked_geometry_error_rad=.3,parallel_backend='serial'):
     budget=budget or ResourceBudget.detect(work_bytes=1024**3)
     if not np.isfinite(max_anchor_distance_m) or max_anchor_distance_m<=0 or not 2<=min_anchors<=neighbors<=64 or not 0<min_consensus_fraction<=1 or min_temporal_redundancy<1 or not np.isfinite(max_temporal_rms_rad) or max_temporal_rms_rad<=0 or not np.isfinite(max_fit_rms_rad) or max_fit_rms_rad<=0 or anchor_policy not in ('unflagged','all_estimable'):
         raise ValueError('invalid densification controls')
@@ -70,8 +72,10 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
         if nr<min_anchors+1 or n<1 or not 0<=ref_epoch<ne or not np.isfinite(rh) or abs(rh)>config.max_abs_node_height_m: raise ValueError('invalid point or reference axis/height bound')
         reserve=512*n+1024*nr+256*t*t+256*t*ne+128*ne*ne
         nh,nv=config.grid_sizes(); fit_bytes=128*(nh*t+t*nv+nh*nv)+64*t*t
-        free=budget.work_bytes-reserve-fit_bytes-32*1024**2
-        if free<max(1024**2,256*(t+ne)): raise MemoryError('densification working budget too small')
+        velocity_grid_bytes=ArcVelocityGrid.estimate_bytes(t,config)
+        plan=plan_parallel(budget,fixed_bytes=reserve+32*1024**2+velocity_grid_bytes,per_worker_bytes=fit_bytes+256*neighbors*t+8*t*t,
+            min_shared_bytes=max(1024**2,256*(t+ne)),max_tasks=min(n,256),backend=parallel_backend)
+        free=plan.remaining_bytes
         rows=d['radar_rows'][:]; cols=d['radar_cols'][:]; xy=d['xy_m'][:]
         pr=c['radar_rows'][:]; pc=c['radar_cols'][:]; pxy=c['xy_m'][:]; ids=c['point_ids'][:]; flag=c['node_model_flag'][:]; ppar=c['node_parameters'][:]
         if xy.shape!=(n,2) or pxy.shape!=(nr,2) or not np.isfinite(xy).all() or not np.isfinite(pxy).all(): raise ValueError('invalid coordinates')
@@ -93,6 +97,7 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
             topo_sign=int(c.attrs['topo_phase_sign']),los_sign=int(c.attrs['los_phase_sign']),phase_geometry_confirmed=True)
         if not np.isclose(geometry.radar.wavelength,c.attrs['wavelength_m'],rtol=1e-10,atol=0) or not np.allclose(geometry.velocity_rad_per_mm_yr,c['velocity_coefficient_rad_per_mm_yr'][:],rtol=1e-10,atol=1e-12): raise ValueError('physical geometry/velocity coefficients differ')
         Q=2*c['point_ifg_covariance_rad2'][:]; vcoef=geometry.velocity_rad_per_mm_yr; href=c['height_coefficient_rad_per_m'][ref];
+        velocity_grid=ArcVelocityGrid(vcoef,config,work_bytes=velocity_grid_bytes)
         linked_model=None
         if ds_observation=='linked':
             from pystamps.estimation.linked_observation import LinkedObservationModel
@@ -134,7 +139,8 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
             rel.flush(); hc.flush(); res.flush()
             fd,name=tempfile.mkstemp(prefix=out.name+'.',suffix='.tmp',dir=out.parent); os.close(fd); tmp=Path(name)
             try:
-                with h5py.File(tmp,'w') as f:
+                with ParallelTasks(plan) as tasks, h5py.File(tmp,'w') as f:
+                    f.attrs.update(tasks.metadata())
                     for key in ('reference_point_id','reference_epoch','reference_height_m','wavelength_m','los_phase_sign','xy_crs','range_looks','azimuth_looks','ifg_shape','rslc_shape'): f.attrs[key]=c.attrs[key]
                     f.attrs.update(schema='pystamps.geodetic_psds.v1',status='research_height_and_aps_corrected',source_network=str(src),source_aps=str(ap),source_support=str(sp),source_metadata_signature=source_signature,
                         phase_method=('DS linked phase for integer proposals and final linked observation GLS; raw DIFF used only for support screening' if linked_model is not None else 'DS linked phase for integer proposals; consensus raw GAMMA DIFF lift; exact fixed-integer target GLS'),
@@ -181,6 +187,7 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
                         if 'temporal_ifg_residual_rad' in c:
                             r=c['temporal_ifg_residual_rad'][sl]; tr[sl]=r; count=np.isfinite(r).sum(axis=1); trms[sl]=np.sqrt(np.divide(np.nansum(r*r,axis=1),count,out=np.full(len(r),np.nan),where=count>0))
                     from pystamps.prep.gamma_geometry import calculate_candidate_geometry
+                    max_mismatch=float(d.attrs['max_mismatch_rad'])
                     for b0 in range(0,n,block):
                         b1=min(n,b0+block); g=replace(geometry,points=calculate_candidate_geometry(rows[b0:b1],cols[b0:b1],geometry.radar)); H=np.column_stack([g.height_column(j) for j in range(t)])
                         if linked_model is not None:
@@ -188,17 +195,21 @@ def densify_geodetic(project,network_path,aps_path,support_path,output,*,config,
                             geometry_error[nr+b0:nr+b1]=error
                         distances,ix=tree.query(xy[b0:b1],k=k,distance_upper_bound=max_anchor_distance_m,workers=budget.cpu_threads)
                         raw=d['diff_wrapped_rad'][b0:b1]; linked=d['linked_ifg_rad'][b0:b1]; matched=d['matched_ifg'][b0:b1]; support_status=d['support_status'][b0:b1]
-                        for j,i in enumerate(range(b0,b1)):
-                            p=nr+i
-                            if duplicate[i]: stat[p]=1; continue
-                            if support_status[j]!=0: stat[p]=2; continue
+                        def fit_one(j):
+                            i=b0+j
+                            if duplicate[i]: return 1,None,None
+                            if support_status[j]!=0: return 2,None,None
                             anchor=anchor_ids[ix[j,np.isfinite(distances[j])]]
-                            if len(anchor)<min_anchors: stat[p]=3; continue
-                            if linked_model is not None and error[j]>max_linked_geometry_error_rad: stat[p]=10; continue
+                            if len(anchor)<min_anchors: return 3,None,None
+                            if linked_model is not None and error[j]>max_linked_geometry_error_rad: return 10,None,None
                             # Raw DIFF matching is retained as a gate, never as an independent extra observation.
                             obs=linked[j] if linked_model is not None else raw[j]
                             noise_scale=1. if linked_model is not None else (dvs[i]+cvs[ref])/2
-                            result=fit_target(obs,linked[j],matched[j],reference_raw,H[j],href,rel[anchor],hc[anchor],ppar[anchor,0]+rh,vcoef,ScaledWhitening(white,noise_scale),config,reference_height_m=rh,min_anchors=min_anchors,min_consensus_fraction=min_consensus_fraction,max_mismatch_rad=float(d.attrs['max_mismatch_rad']),max_fit_rms_rad=max_fit_rms_rad,work_bytes=fit_bytes)
+                            result=fit_target(obs,linked[j],matched[j],reference_raw,H[j],href,rel[anchor],hc[anchor],ppar[anchor,0]+rh,vcoef,ScaledWhitening(white,noise_scale),config,reference_height_m=rh,min_anchors=min_anchors,min_consensus_fraction=min_consensus_fraction,max_mismatch_rad=max_mismatch,max_fit_rms_rad=max_fit_rms_rad,work_bytes=fit_bytes,velocity_grid=velocity_grid)
+                            return 0,result,noise_scale
+                        for j,(early,result,noise_scale) in enumerate(list(tasks.map(fit_one,range(b1-b0)))):
+                            p=nr+b0+j
+                            if early: stat[p]=early; continue
                             ac[p]=result.anchor_count; nc[p]=result.consensus_count; fc[p]=result.conflict_count
                             if result.status: stat[p]=result.status+2; continue
                             if tester is not None:

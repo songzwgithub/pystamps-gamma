@@ -814,3 +814,7 @@ See [S07 documentation](docs/V2_S07_JOINT_PSDS_APS.md) for joint differential kr
 ## S08: optimized geodetic kernels
 
 See [S08 documentation](docs/V2_S08_KERNELS.md) for exact GLS, spatial APS, EMI and native integer optimizations and reproducible kernel benchmarks.
+
+## S09: measured geodetic parallelism
+
+See [S09 documentation](docs/V2_S09_PARALLEL.md) for bounded DS/arc workers, shared velocity tables, optional parallel dependency and numerical performance benchmarks.
