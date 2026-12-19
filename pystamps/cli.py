@@ -14,7 +14,7 @@ import sys
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    v2_commands = {"run", "status", "migrate", "solve", "audit", "selftest", "r5-diagnose", "r5-plan-pairs"}
+    v2_commands = {"run", "status", "migrate", "solve", "audit", "selftest", "r5-diagnose", "r5-plan-pairs", "local-postprocess", "regional-precheck"}
     if args and args[0] in v2_commands:
         from pystamps.measurement.__main__ import main as measurement_main
 
@@ -34,6 +34,8 @@ def main(argv: list[str] | None = None) -> int:
         ("selftest", "Run consolidated measurement selftests"),
         ("r5-diagnose", "R5 zero-raster-read diagnostics & A/B covariance calibration"),
         ("r5-plan-pairs", "Plan calendar-aware multi-timescale temporal baseline graph"),
+        ("local-postprocess", "Run local mosaic APS candidate and audit"),
+        ("regional-precheck", "Audit regional geometry and PS identities"),
         ("describe-backends", "Report available Python/Rust/GPU compute backends"),
     ):
         sub.add_parser(cmd, help=desc)

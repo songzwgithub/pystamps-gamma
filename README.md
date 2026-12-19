@@ -818,3 +818,7 @@ See [S08 documentation](docs/V2_S08_KERNELS.md) for exact GLS, spatial APS, EMI 
 ## S09: measured geodetic parallelism
 
 See [S09 documentation](docs/V2_S09_PARALLEL.md) for bounded DS/arc workers, shared velocity tables, optional parallel dependency and numerical performance benchmarks.
+
+### Local mosaic postprocessing (R83 integration preview)
+
+See [R83 local postprocessing](docs/LOCAL_POSTPROCESS_R83.md) for the new CLI, input contract and validation scope.

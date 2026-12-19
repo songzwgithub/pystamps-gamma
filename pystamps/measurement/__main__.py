@@ -66,7 +66,22 @@ def main(argv: list[str] | None = None) -> int:
     sp_test = sub.add_parser("selftest", help="Run consolidated measurement selftests")
     sp_test.add_argument("--core-only", action="store_true", help="Skip frozen lattice/datum selftests")
 
+    sp = sub.add_parser("local-postprocess", help="Run R71 candidate from a local mosaic")
+    sp.add_argument("--config", type=Path, required=True)
+    sp.add_argument("--out", type=Path, required=True)
+    sp = sub.add_parser("regional-precheck", help="Geometry and PS identity diagnostics")
+    sp.add_argument("--tiles", type=Path, required=True)
+    sp.add_argument("--out", type=Path, required=True)
+    sp.add_argument("--root-radar", nargs=2, type=int, action="append", default=[])
     args = p.parse_args(argv)
+    if args.command == "local-postprocess":
+        from .local_pipeline import run
+        run(args.config,args.out)
+        return 0
+    if args.command == "regional-precheck":
+        from .regional_precheck import run
+        run(args.tiles,args.out,args.root_radar)
+        return 0
 
     if args.command == "selftest":
         from .workflow import run_selftest

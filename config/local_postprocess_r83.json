@@ -1,0 +1,8 @@
+{
+  "source": "/home/s/software/pystamps-v2-validation/hengshui_r66_20261219_155658",
+  "sites": [1, 2],
+  "archives": {
+    "1": {"0": "/home/s/software/pystamps-v2-validation/hengshui_r53_realdata_20261219_110559/baseline_1/observations.h5"},
+    "2": {"0": "/home/s/software/pystamps-v2-validation/hengshui_r53_realdata_20261219_110559/baseline_2/observations.h5"}
+  }
+}
