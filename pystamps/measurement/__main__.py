@@ -48,6 +48,21 @@ def main(argv: list[str] | None = None) -> int:
     sp_aud.add_argument("--diagnostic", choices=("hengshui_datum_audit", "hengshui_network_loss"), default=None)
     sp_aud.add_argument("diagnostic_args", nargs=argparse.REMAINDER)
 
+    sp_r5 = sub.add_parser("r5-diagnose", help="R5 zero-raster-read diagnostics & A/B covariance calibration")
+    sp_r5.add_argument("--archive", type=Path, required=True, help="Existing observations.h5 (pystamps.measurement.v1)")
+    sp_r5.add_argument("--out", type=Path, required=True, help="Output directory for JSON/CSV diagnostics")
+    sp_r5.add_argument("--thresholds", default="0.20,0.25,0.30,0.35,0.40,0.45,0.50,0.55")
+    sp_r5.add_argument("--min-bin-samples", type=int, default=30)
+
+    sp_r5p = sub.add_parser("r5-plan-pairs", help="Plan calendar-aware multi-timescale temporal baseline graph")
+    sp_r5p.add_argument("--archive", type=Path, required=True, help="Existing observations.h5 (reads axis/dates only)")
+    sp_r5p.add_argument("--out", type=Path, required=True, help="Output JSON summary & pairs file")
+    sp_r5p.add_argument("--short-lags", default="1,2,3")
+    sp_r5p.add_argument("--target-days", default="180,365")
+    sp_r5p.add_argument("--tol-days", type=float, default=36.0)
+    sp_r5p.add_argument("--max-bridges-per-epoch", type=int, default=2)
+    sp_r5p.add_argument("--holdout-lag", type=int, default=2)
+
     sp_test = sub.add_parser("selftest", help="Run consolidated measurement selftests")
     sp_test.add_argument("--core-only", action="store_true", help="Skip frozen lattice/datum selftests")
 
@@ -117,6 +132,44 @@ def main(argv: list[str] | None = None) -> int:
             truth=args.truth,
             correction=args.correction,
         )
+        return 0
+
+    if args.command == "r5-diagnose":
+        from .stochastic_r5 import run_r5_diagnostics
+
+        thr = tuple(float(x.strip()) for x in args.thresholds.split(",") if x.strip())
+        run_r5_diagnostics(args.archive, args.out, thresholds=thr, min_bin_samples=args.min_bin_samples)
+        return 0
+
+    if args.command == "r5-plan-pairs":
+        import h5py
+        from .store import read_axis
+        from .stochastic_r5 import _atomic_json, build_multiscale_temporal_pairs
+
+        with h5py.File(args.archive, "r") as h:
+            ax = read_axis(h)
+        short = tuple(int(x.strip()) for x in args.short_lags.split(",") if x.strip())
+        targets = tuple(float(x.strip()) for x in args.target_days.split(",") if x.strip())
+        plan = build_multiscale_temporal_pairs(
+            ax.dates,
+            short_lags=short,
+            target_days=targets,
+            tol_days=args.tol_days,
+            max_bridges_per_epoch=args.max_bridges_per_epoch,
+            holdout_lag=args.holdout_lag,
+            wavelength_m=ax.wavelength_m,
+        )
+        payload = {
+            "schema": plan["schema"],
+            "summary": plan["summary"],
+            "dates": plan["dates"].tolist(),
+            "pairs": plan["pairs"].tolist(),
+            "train_mask": plan["train_mask"].tolist(),
+            "is_bridge": plan["is_bridge"].tolist(),
+            "temporal_baseline_days": plan["temporal_baseline_days"].tolist(),
+        }
+        _atomic_json(args.out, payload)
+        print(json.dumps(plan["summary"], indent=2, ensure_ascii=False))
         return 0
 
     p.error(f"unknown command: {args.command}")

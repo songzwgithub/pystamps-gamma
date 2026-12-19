@@ -491,10 +491,20 @@ class MeasurementWorkflow:
                     status = "done"
 
             elif stage == "s2_stochastic_network":
+                from .stochastic_r5 import DEFAULT_COH_BINS, run_r5_diagnostics
+
                 archive = Path(artifacts["s1_observations"])
                 thr = tuple(float(x) for x in cfg.get("coherence_thresholds", DEFAULT_COHERENCE_THRESHOLDS))
+                bins = tuple(float(x) for x in cfg.get("coherence_bins", DEFAULT_COH_BINS))
+                min_bin = int(cfg.get("min_bin_samples", 30))
+                rep = run_r5_diagnostics(
+                    archive,
+                    self.out_dir,
+                    thresholds=thr,
+                    coh_bins=bins,
+                    min_bin_samples=min_bin,
+                )
                 art = self.out_dir / "s2_stochastic_diagnostics.json"
-                rep = diagnose_stochastic_network(archive, art, thresholds=thr)
                 metrics = {
                     "sar_raster_reads": 0,
                     "nodes": rep["graph"]["nodes"],
@@ -502,6 +512,8 @@ class MeasurementWorkflow:
                     "connected_components": rep["graph"]["connected_components"],
                     "cross_site_candidate_components": rep["graph"]["cross_site_candidate_components"],
                     "covariance_status": rep["covariance_status"],
+                    "kappa_enl_ratio_upper_bound": rep["ds_support"]["calibrated_kappa_enl_ratio_upper_bound"],
+                    "calibrated_floor_std_rad": rep["ds_support"]["calibrated_floor_std_rad"],
                 }
                 status = "done"
 
@@ -644,6 +656,10 @@ def run_selftest(*, include_frozen: bool = True) -> dict[str, Any]:
     from .precision_audit import selftest as pa_selftest
     pa_selftest()
     passed.append("precision_audit")
+
+    from .stochastic_r5 import selftest as r5_selftest
+    r5_selftest()
+    passed.append("r5_stochastic_model")
 
     if include_frozen:
         from .conditional_lattice import selftest as cl_selftest

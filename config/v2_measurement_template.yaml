@@ -1,20 +1,16 @@
-# pySTAMPS-GAMMA V2 Baseline Workflow Template (R1-R4 consolidated, R5-ready)
-# No personal/machine-specific paths are hardcoded here; pass overrides via CLI
-# (--reuse-archive / --reuse-solution / --reuse-full-support / --reuse-datum)
-# or copy this template to your local experiment config outside git.
+# pySTAMPS-GAMMA V2 Baseline Workflow Template (R5 Stochastic Refactor Ready)
+# No personal/machine-specific paths are hardcoded here; pass overrides via CLI.
 
 schema: pystamps.measurement.workflow.v1
 
 s1_observations:
-  # Recommended for Hengshui 84-scene validation: reuse existing observations.h5
-  # so zero RSLC rasters are re-read.
   reuse_archive: null
-  # For a brand-new GAMMA RSLC project, supply prepare_config matching native_project.prepare.
   prepare_config: null
 
 s2_stochastic_network:
-  # R5 focus slot: read-only coherence sensitivity, effective looks and lag audit.
-  coherence_thresholds: [0.25, 0.30, 0.35, 0.40, 0.45, 0.50]
+  coherence_thresholds: [0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55]
+  coherence_bins: [0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 0.95, 1.00]
+  min_bin_samples: 30
 
 s3_arc_and_sync:
   # Frozen integer solver core: R4 exact redundant-edge temporal propagation.
@@ -23,7 +19,6 @@ s3_arc_and_sync:
   representations: ["linked"]
 
 s4_full_support:
-  # Reuse cached full_support_candidates.h5; never triggers implicit RSLC reads.
   reuse_full_support: null
 
 s5_spacetime_datum:
