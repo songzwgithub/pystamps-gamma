@@ -76,7 +76,15 @@ def main(argv: list[str] | None = None) -> int:
     sp = sub.add_parser("local-mosaic", help="Build local mosaic from cached physical tiles")
     sp.add_argument("--config", type=Path, required=True)
     sp.add_argument("--out", type=Path, required=True)
+    sp = sub.add_parser("local-workflow", help="Run or resume cached local processing")
+    sp.add_argument("--config", type=Path, required=True)
+    sp.add_argument("--out", type=Path, required=True)
+    sp.add_argument("--resume", action="store_true")
     args = p.parse_args(argv)
+    if args.command == "local-workflow":
+        from .local_workflow import run
+        run(args.config,args.out,args.resume)
+        return 0
     if args.command == "local-mosaic":
         from .local_mosaic import run
         run(args.config,args.out)
