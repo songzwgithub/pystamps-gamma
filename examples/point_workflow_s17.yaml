@@ -1,0 +1,19 @@
+# S17 regression of existing independent S16D solutions. No recomputation.
+mode: replay
+source: ~/software/pystamps-v2-validation/aletsch_s16d_amplitude_v1
+output: ~/software/pystamps-v2-validation/aletsch_s17_replay_v1
+datum:
+  method: colocated_block_median # separate | colocated_block_median
+  block_m: 500.0
+  min_per_block: 3
+  min_blocks: 8
+  max_loo_mm: 2.0
+  max_loo_rate: 2.0
+# Solve mode (replace replay source with explicit geometry and observations):
+# mode: solve
+# observations: /path/observations.h5
+# geometry: /path/geometry.npz  # point_id, xy_m, valid, height_coefficient_rad_per_m (IFG, point), wavelength_m
+# reference_ids: [53217, 0]  # EXAMPLE ONLY, choose actual point IDs for both classes
+# pixel_m: 7.1  # actual initial map grid scale
+# iterations: 2
+# aps_policy: protect_linear # protect_linear | independent_slope | shared_epoch
