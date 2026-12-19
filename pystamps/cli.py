@@ -14,7 +14,7 @@ import sys
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    v2_commands = {"run", "status", "migrate", "solve", "audit", "selftest", "r5-diagnose", "r5-plan-pairs", "local-postprocess", "regional-precheck"}
+    v2_commands = {"run", "status", "migrate", "solve", "audit", "selftest", "r5-diagnose", "r5-plan-pairs", "local-postprocess", "regional-precheck", "local-mosaic"}
     if args and args[0] in v2_commands:
         from pystamps.measurement.__main__ import main as measurement_main
 

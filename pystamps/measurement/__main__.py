@@ -73,7 +73,14 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--tiles", type=Path, required=True)
     sp.add_argument("--out", type=Path, required=True)
     sp.add_argument("--root-radar", nargs=2, type=int, action="append", default=[])
+    sp = sub.add_parser("local-mosaic", help="Build local mosaic from cached physical tiles")
+    sp.add_argument("--config", type=Path, required=True)
+    sp.add_argument("--out", type=Path, required=True)
     args = p.parse_args(argv)
+    if args.command == "local-mosaic":
+        from .local_mosaic import run
+        run(args.config,args.out)
+        return 0
     if args.command == "local-postprocess":
         from .local_pipeline import run
         run(args.config,args.out)
