@@ -1,12 +1,127 @@
-import argparse
-from pathlib import Path
+"""Unified CLI entry point for pySTAMPS-GAMMA V2 measurement workflows."""
+from __future__ import annotations
 
-def main():
-    p=argparse.ArgumentParser(description='Native measurement integration (R1)');s=p.add_subparsers(dest='command',required=True);s.add_parser('selftest');q=s.add_parser('migrate');q.add_argument('--base',type=Path,default=Path.home()/'software/pystamps-v2-validation');q.add_argument('--out',type=Path);q.add_argument('--control',type=Path);q.add_argument('--tiles',type=Path);q.add_argument('--arcs',type=Path);a=p.parse_args()
-    from .selftest import run
-    run()
-    if a.command=='migrate':
+import argparse
+import json
+from pathlib import Path
+import time
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__)
+    sub = p.add_subparsers(dest="command", required=True)
+
+    sp_run = sub.add_parser("run", help="Run or resume the unified 6-stage V2 workflow")
+    sp_run.add_argument("--config", type=Path, required=True, help="YAML or JSON config file")
+    sp_run.add_argument("--out", type=Path, required=True, help="Workflow output directory")
+    sp_run.add_argument("--from-stage", default=None)
+    sp_run.add_argument("--to-stage", default=None)
+    sp_run.add_argument("--force", action="store_true")
+    sp_run.add_argument("--dry-run", action="store_true")
+    sp_run.add_argument("--reuse-archive", type=Path, default=None)
+    sp_run.add_argument("--reuse-solution", type=Path, default=None)
+    sp_run.add_argument("--reuse-full-support", type=Path, default=None)
+    sp_run.add_argument("--reuse-datum", type=Path, default=None)
+
+    sp_st = sub.add_parser("status", help="Show stage statuses and artifact fingerprints")
+    sp_st.add_argument("--out", type=Path, required=True)
+
+    sp_mig = sub.add_parser("migrate", help="Migrate S68/S73/S74 caches into R1 observations.h5")
+    sp_mig.add_argument("--base", type=Path, required=True)
+    sp_mig.add_argument("--out", type=Path, default=None)
+    sp_mig.add_argument("--control", type=Path, default=None)
+    sp_mig.add_argument("--tiles", type=Path, default=None)
+    sp_mig.add_argument("--arcs", type=Path, default=None)
+
+    sp_sol = sub.add_parser("solve", help="Run unified solver (R4 default, R2 optional)")
+    sp_sol.add_argument("--archive", type=Path, required=True)
+    sp_sol.add_argument("--out", type=Path, required=True)
+    sp_sol.add_argument("--mode", choices=("r4", "r2"), default="r4")
+    sp_sol.add_argument("--representation", choices=("both", "direct", "linked"), default="linked")
+
+    sp_aud = sub.add_parser("audit", help="Read-only acceptance audit or promoted Hengshui audits")
+    sp_aud.add_argument("--solution", type=Path, default=None)
+    sp_aud.add_argument("--out", type=Path, required=True)
+    sp_aud.add_argument("--compare", type=Path, default=None)
+    sp_aud.add_argument("--truth", type=Path, default=None)
+    sp_aud.add_argument("--correction", type=Path, default=None)
+    sp_aud.add_argument("--diagnostic", choices=("hengshui_datum_audit", "hengshui_network_loss"), default=None)
+    sp_aud.add_argument("diagnostic_args", nargs=argparse.REMAINDER)
+
+    sp_test = sub.add_parser("selftest", help="Run consolidated measurement selftests")
+    sp_test.add_argument("--core-only", action="store_true", help="Skip frozen lattice/datum selftests")
+
+    args = p.parse_args(argv)
+
+    if args.command == "selftest":
+        from .workflow import run_selftest
+
+        run_selftest(include_frozen=not args.core_only)
+        return 0
+
+    if args.command == "status":
+        from .workflow import inspect_status
+
+        print(json.dumps(inspect_status(args.out), indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command == "run":
+        from .workflow import MeasurementWorkflow, load_workflow_config
+
+        cfg = load_workflow_config(args.config)
+        wf = MeasurementWorkflow(cfg, args.out)
+        wf.run(
+            from_stage=args.from_stage,
+            to_stage=args.to_stage,
+            force=args.force,
+            dry_run=args.dry_run,
+            reuse_archive=args.reuse_archive,
+            reuse_solution=args.reuse_solution,
+            reuse_full_support=args.reuse_full_support,
+            reuse_datum=args.reuse_datum,
+        )
+        return 0
+
+    if args.command == "migrate":
         from .store import migrate
-        import time
-        out=a.out or a.base/('native_measurement_r1_'+time.strftime('%Y%m%d_%H%M%S')+'.h5');migrate(a.base,out,control=a.control,tiles=a.tiles,arcs=a.arcs)
-if __name__=='__main__':main()
+
+        out = args.out or args.base / ("native_measurement_r1_" + time.strftime("%Y%m%d_%H%M%S") + ".h5")
+        migrate(args.base, out, control=args.control, tiles=args.tiles, arcs=args.arcs)
+        return 0
+
+    if args.command == "solve":
+        from .solver import run as solve_run
+
+        reps = ("direct", "linked") if args.representation == "both" else (args.representation,)
+        solve_run(args.archive, args.out, representations=reps, exact_temporal_propagation=(args.mode == "r4"))
+        return 0
+
+    if args.command == "audit":
+        if args.diagnostic:
+            from .workflow import run_diagnostic_script
+
+            extra = list(args.diagnostic_args)
+            if extra and extra[0] == "--":
+                extra = extra[1:]
+            if "--out" not in extra:
+                extra.extend(["--out", str(args.out)])
+            return run_diagnostic_script(args.diagnostic, extra)
+        if args.solution is None:
+            p.error("--solution is required unless --diagnostic is set")
+        from .acceptance import audit
+
+        audit(
+            args.solution,
+            args.out,
+            compare=args.compare,
+            truth=args.truth,
+            correction=args.correction,
+        )
+        return 0
+
+    p.error(f"unknown command: {args.command}")
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

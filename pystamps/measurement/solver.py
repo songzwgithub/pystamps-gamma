@@ -1,4 +1,6 @@
-"""Native R2 candidate solver: alternative direct/linked representations.
+"""Unified R2/R4 native candidate solver (integer algorithms frozen).
+Set exact_temporal_propagation=True for R4 exact redundant-edge propagation;
+default False preserves exact R2 behavior for existing callers.
 Uses existing geodetic_arc bounded multi-seed GLS; no globally certified ILS.
 All covariance scales are explicit proxies, not calibrated precision estimates.
 """
@@ -55,7 +57,7 @@ def lifted_from_model(phi,model):
     k=np.rint((model-phi)/TAU).astype(np.int32);return phi+TAU*k,k
 
 
-def arc_fit(phi,H,g,kind,u,v,b,D,tv,adj,representation,config,kernel,white,grams,weights_cache,scale_cache,base_white):
+def arc_fit(phi,H,g,kind,u,v,b,D,tv,adj,representation,config,kernel,white,grams,weights_cache,scale_cache,base_white,*,exact_temporal_propagation=False):
     # phi is raw node phase, not wrapped arc phase; preserve exact integer
     # offsets relative to raw node difference for spatial synchronization.
     closing=representation=='linked' or (kind[u]==0 and kind[v]==0);ix=adj if closing else np.arange(len(D));raw=phi[v,b]-phi[u,b];w=np.angle(np.exp(1j*raw));hu=H[u,b];hv=H[v,b];h=(hu+hv)/2
@@ -69,14 +71,25 @@ def arc_fit(phi,H,g,kind,u,v,b,D,tv,adj,representation,config,kernel,white,grams
     # Keep kernel-selected integers exactly on the fit basis. Do not recover
     # them from LOS or substitute a new rounding branch at boundary ties.
     k[ix]=np.rint((r.unwrapped-raw[ix])/TAU).astype(np.int32);lift=raw+TAU*k
-    ep=np.linalg.solve(D[ix,1:],lift[ix]) if closing else project(lift[ix],D[ix,1:],Q);res=lift-D[:,1:]@ep
-    if closing:
+    ep=np.linalg.solve(D[ix,1:],lift[ix]) if closing else project(lift[ix],D[ix,1:],Q)
+    if closing and exact_temporal_propagation:
+        # R4: every redundant edge is determined by the independent temporal
+        # integer basis. Never round it again against the linear model.
+        prediction=D[:,1:]@ep
+        k=np.rint((prediction-raw)/TAU).astype(np.int32)
+        lift=raw+TAU*k
+        res=lift-prediction
         if np.max(abs(res))>1e-4:return None,9
-    elif np.sqrt(np.mean(res*res))>.7:return None,9
+    elif closing:
+        res=lift-D[:,1:]@ep
+        if np.max(abs(res))>1e-4:return None,9
+    else:
+        res=lift-D[:,1:]@ep
+        if np.sqrt(np.mean(res*res))>.7:return None,9
     return dict(k=k,ep=np.r_[0.,ep],dh=float(dh),rate=float(rate),score=float(r.model_score),gap=float(r.objective_gap),hypotheses=int(r.tested_hypotheses)),0
 
 
-def estimate_arcs(ax,q,representation,*,progress=True):
+def estimate_arcs(ax,q,representation,*,progress=True,exact_temporal_propagation=False):
     from pystamps.phase.geodetic_arc import fit_geodetic_arc,ArcFitConfig,ArcVelocityGrid
     from pystamps.estimation.stochastic import MaskWhitening,ScaledWhitening
     tr=ax.train;D=ax.D[tr];p=ax.pairs[tr];adj=np.flatnonzero(p[:,1]-p[:,0]==1);require(len(adj)==ax.T-1 and np.linalg.matrix_rank(D[adj,1:])==ax.T-1,'adjacent training basis absent');d=np.array([np.datetime64(s[:4]+'-'+s[4:6]+'-'+s[6:]) for s in ax.dates]);t=(d-d[0]).astype(float)/365.2425;tw=t-t.mean();tw/=tw@tw;tv=D@t/ax.factor_mm
@@ -92,10 +105,10 @@ def estimate_arcs(ax,q,representation,*,progress=True):
         if not (valid[u] and valid[v]):reason[i]=20;continue
         if np.count_nonzero(np.minimum(g[u],g[v]).min(0)>=.35)<20:reason[i]=21;continue
         if np.max(50*np.max(abs(H[u]-H[v]),axis=1)+q['geom'][u]+q['geom'][v])>.3:reason[i]=22;continue
-        a,ra=arc_fit(phi,H,g,kind,u,v,0,D,tv,adj,representation,config,kernel,MaskWhitening,grams,wc,sc,base_white)
+        a,ra=arc_fit(phi,H,g,kind,u,v,0,D,tv,adj,representation,config,kernel,MaskWhitening,grams,wc,sc,base_white,exact_temporal_propagation=exact_temporal_propagation)
         if a is None:reason[i]=ra;continue
         if kind[u]==kind[v]==0:b=a;rb=0
-        else:b,rb=arc_fit(phi,H,g,kind,u,v,1,D,tv,adj,representation,config,kernel,MaskWhitening,grams,wc,sc,base_white)
+        else:b,rb=arc_fit(phi,H,g,kind,u,v,1,D,tv,adj,representation,config,kernel,MaskWhitening,grams,wc,sc,base_white,exact_temporal_propagation=exact_temporal_propagation)
         if b is None:reason[i]=rb;continue
         delta=(a['ep']-b['ep'])*ax.factor_mm
         if np.sqrt(np.mean(delta**2))>3 or np.max(abs(delta))>=np.pi*abs(ax.factor_mm) or abs(delta@tw)>2 or abs(a['dh']-b['dh'])>10:reason[i]=23;continue
@@ -132,8 +145,8 @@ def solve_component(ax,q,a,s,ids,reference,representation,b):
     return dict(total=total,conditional=cond,std=std,height=height,height_std=heightstd,rate=rate,closure=closure)
 
 
-def solve_branch(ax,q,out,representation):
-    a=estimate_arcs(ax,q,representation);n=len(q['rad']);e=q['e'][a['ids']];s=synchronize(n,e,a['K'],a['quality']);lab=s['component'];size=s['size'];red=s['redundancy'];keep=s['keep'];components=np.flatnonzero(size>1);degree=np.bincount(e[keep].ravel(),minlength=n);emit('R2_SYNC',representation=representation,local_arcs=len(e),conflicting_chords=s['conflicting_chords'],conflict_arcs=int(s['conflict'].sum()),bridge_arcs=int(s['bridge'].sum()),cycle_consistent_arcs=int(keep.sum()),components=int(len(size)),redundant_components=int(len(components)),nodes_in_redundant_components=int(size[components].sum()),largest_component=int(size.max()),cycle_count=int(red.sum()),cross_site_components=int(len(np.intersect1d(lab[q['site']==1],lab[q['site']==2]))))
+def solve_branch(ax,q,out,representation,*,exact_temporal_propagation=False):
+    a=estimate_arcs(ax,q,representation,exact_temporal_propagation=exact_temporal_propagation);n=len(q['rad']);e=q['e'][a['ids']];s=synchronize(n,e,a['K'],a['quality']);lab=s['component'];size=s['size'];red=s['redundancy'];keep=s['keep'];components=np.flatnonzero(size>1);degree=np.bincount(e[keep].ravel(),minlength=n);emit('R2_SYNC',representation=representation,local_arcs=len(e),conflicting_chords=s['conflicting_chords'],conflict_arcs=int(s['conflict'].sum()),bridge_arcs=int(s['bridge'].sum()),cycle_consistent_arcs=int(keep.sum()),components=int(len(size)),redundant_components=int(len(components)),nodes_in_redundant_components=int(size[components].sum()),largest_component=int(size.max()),cycle_count=int(red.sum()),cross_site_components=int(len(np.intersect1d(lab[q['site']==1],lab[q['site']==2]))))
     total=np.full((n,2,ax.T),np.nan);cond=total.copy();std=total.copy();height=np.full((n,2),np.nan);heightstd=height.copy();rate=height.copy();closure=height.copy();references=np.full(n,-1,int)
     for j,k in enumerate(components):
         ids=np.flatnonzero(lab==k);ref=int(ids[np.lexsort((ids,-degree[ids],-q['rank'][ids],q['kind'][ids]))[0]]);references[ids]=ref
@@ -148,7 +161,7 @@ def solve_branch(ax,q,out,representation):
     # No holdout selection: metrics are reported after all candidate decisions.
     m=good&(np.arange(n)!=references);rep=dict(representation=representation,candidate_nodes=int(m.sum()),reference_nodes=int((good&~m).sum()),ps=int((m&(q['kind']==0)).sum()),ds=int((m&(q['kind']==1)).sum()),split_total_los_rms_mm=stats(rms[m]),split_rate_mm_yr=stats(rd[m]),opposite_support_holdout_rad=stats(hold[m]),temporal_closure_rad=stats(closure[m]),conditional_height_m=stats(height[m]),proxy_los_std_mm=stats(std[m]),legacy_candidates=a['report']['legacy_overlap'],covariance_status='uncalibrated_proxy',holdout_status='direct training excludes lag2; linked EMI computed from full covariance; neither independent ground truth')
     emit('R2_ADJUST',**rep)
-    g=out.create_group(representation);g.attrs.update(status='candidate_only',representation=representation,spatial_datum='independent_physical_component',covariance_status='uncalibrated_proxy',total_contains='residual DEM, APS, orbit and scattering bias; not corrected deformation',height_datum='conditional reference residual height zero; linear physical model',integer_status='cycle_consistent bounded local candidates; not globally certified ILS',local_reason_codes='0 candidate; 1..8 existing geodetic_arc statuses; 9 temporal closure; 20 invalid data; 21 inadequate training strong edges; 22 geometry envelope; 23 A/B disagreement')
+    g=out.create_group(representation);g.attrs.update(status='candidate_only',representation=representation,spatial_datum='independent_physical_component',covariance_status='uncalibrated_proxy',total_contains='residual DEM, APS, orbit and scattering bias; not corrected deformation',height_datum='conditional reference residual height zero; linear physical model',integer_status=('cycle_consistent bounded local candidates; exact temporal propagation; not globally certified ILS' if exact_temporal_propagation else 'cycle_consistent bounded local candidates; not globally certified ILS'),local_reason_codes='0 candidate; 1..8 existing geodetic_arc statuses; 9 temporal closure; 20 invalid data; 21 inadequate training strong edges; 22 geometry envelope; 23 A/B disagreement')
     for k,v in dict(local_arc_index=a['ids'],local_integer_offsets=a['K'],local_model_score=a['quality'],local_height_rate=a['params'],local_objective_gap=a['gaps'],local_tested_hypotheses=a['hyp'],local_reason=a['reason'],sync_keep=keep,sync_conflict=s['conflict'],sync_bridge=s['bridge'],node_integer_potential=s['potential'],component=lab,component_size=size,component_redundancy=red,reference_index=references,candidate=good,total_los_mm=total,conditional_height_corrected_los_mm=cond,proxy_los_std_mm=std,conditional_height_m=height,proxy_height_std_m=heightstd,conditional_model_rate_mm_yr=rate,temporal_closure_rad=closure,opposite_holdout_rad=hold).items():put(g,k,v)
     return rep
 
@@ -177,12 +190,12 @@ def compare_branches(h,ax,q):
     rep=dict(common_candidate_nodes=int(ok.sum()),comparison_groups=groups,common_nonreference_nodes=sum(len(x) for x in diff),total_los_difference_mm=stats(np.concatenate(diff) if diff else []),rate_difference_mm_yr=stats(np.concatenate(rate) if rate else []),note='same physical component intersection and common reference; not independent ground truth')
     emit('R2_COMPARE',**rep);return rep
 
-def run(path,out,representations=('direct','linked')):
+def run(path,out,representations=('direct','linked'),*,exact_temporal_propagation=False):
     path=Path(path);out=Path(out);require(not out.exists(),'new output required');start=time.monotonic();ax,q=load_nodes(path);emit('R2_INPUT',archive=str(path),nodes=len(q['rad']),arcs=len(q['e']),dates=ax.T,train_edges=int(ax.train.sum()),holdout_edges=int((~ax.train).sum()),representations=list(representations),covariance_sigma_proxy_rad=SIGMA);out.mkdir(parents=True);(out/'INCOMPLETE').touch();reports=[];raw_closure(ax,q);comparison=None
     with h5py.File(out/'solutions.h5','x') as h:
         h.attrs.update(schema='pystamps.measurement.r2.v1',source=str(path),status='incomplete',covariance_status='uncalibrated_proxy',los_factor_mm_per_rad=ax.factor_mm);g=h.create_group('axis');put(g,'dates',ax.dates);put(g,'pairs',ax.pairs);put(g,'train_mask',ax.train);g=h.create_group('catalog');
         for k in ('rad','xy','occ','kind','site','e'):put(g,k,q[k])
-        for representation in representations:reports.append(solve_branch(ax,q,h,representation));h.flush()
+        for representation in representations:reports.append(solve_branch(ax,q,h,representation,exact_temporal_propagation=exact_temporal_propagation));h.flush()
         if set(representations)=={'direct','linked'}:comparison=compare_branches(h,ax,q)
         h.attrs['status']='complete_candidate_adjustment'
-    result=dict(status='R2_candidate_adjustment_complete',output=str(out),reports=reports,comparison=comparison,raster_read_calls=0,seconds=time.monotonic()-start,limitations=['bounded multi-seed grid not complete ILS; no calibrated fix probability','cycle consistency not proof of correct integers','all covariance scales proxy; overlapping supports correlated but not modeled','reference height zero conditional model, no automatic DEM/APS/orbit separation','direct and linked alternatives, not pooled; linked EMI uses full stack','no GNSS or deformation publication']);(out/'summary.json').write_text(json.dumps(result,indent=2,allow_nan=False));(out/'INCOMPLETE').unlink();emit('R2_DONE',**result);return result
+    result=dict(status=('R4_candidate_adjustment_complete' if exact_temporal_propagation else 'R2_candidate_adjustment_complete'),exact_temporal_propagation=bool(exact_temporal_propagation),output=str(out),reports=reports,comparison=comparison,raster_read_calls=0,seconds=time.monotonic()-start,limitations=['bounded multi-seed grid not complete ILS; no calibrated fix probability','cycle consistency not proof of correct integers','all covariance scales proxy; overlapping supports correlated but not modeled','reference height zero conditional model, no automatic DEM/APS/orbit separation','direct and linked alternatives, not pooled; linked EMI uses full stack','no GNSS or deformation publication']);(out/'summary.json').write_text(json.dumps(result,indent=2,allow_nan=False));(out/'INCOMPLETE').unlink();emit('R2_DONE',**result);return result
