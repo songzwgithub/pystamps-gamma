@@ -19,7 +19,7 @@ import numpy as np
 
 from pystamps.config import PostUnwrapDerampConfig
 from pystamps.io.mat import read_mat, write_mat
-from pystamps.pipeline.stage6_sbas import _stage6_reference_indices
+from pystamps.phase.sbas import _stage6_reference_indices
 
 
 class PostUnwrapDerampError(RuntimeError):

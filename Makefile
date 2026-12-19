@@ -1,20 +1,17 @@
 PYTHON ?= python
 DIST_DIR ?= dist
 
-.PHONY: help check-python check-rust check-runtime install install-editable \
-        build smoke native-release-bin web clean
+.PHONY: help check-python check-rust install install-editable build smoke test-v2 clean
 
 help:
-	@echo "pySTAMPS-GAMMA production targets"
+	@echo "pySTAMPS-GAMMA V2 Baseline targets"
 	@echo "  make check-python       Check Python >= 3.12"
 	@echo "  make check-rust         Check Cargo/Rust"
-	@echo "  make check-runtime      Check SNAPHU and optional Triangle"
 	@echo "  make install            Install from source"
 	@echo "  make install-editable   Editable source install"
 	@echo "  make build              Build sdist + wheel"
-	@echo "  make smoke              Import Python and native extension"
-	@echo "  make native-release-bin Build standalone Rust CLI"
-	@echo "  make web                Run optional Rust web frontend"
+	@echo "  make smoke              Import Python, native extension and run V2 selftest"
+	@echo "  make test-v2            Run pytest on V2 baseline suite"
 	@echo "  make clean              Remove generated build artifacts"
 
 check-python:
@@ -24,15 +21,6 @@ check-rust:
 	@command -v cargo >/dev/null 2>&1 || { echo "ERROR: cargo not found. Install Rust first."; exit 2; }
 	@cargo --version
 	@rustc --version
-
-check-runtime:
-	@command -v snaphu >/dev/null 2>&1 || { echo "ERROR: snaphu is required for Stage 6 but was not found in PATH"; exit 2; }
-	@echo "SNAPHU : $$(command -v snaphu)"
-	@if command -v triangle >/dev/null 2>&1; then \
-		echo "Triangle: $$(command -v triangle)"; \
-	else \
-		echo "Triangle: not installed (OK; SciPy Delaunay fallback will be used)"; \
-	fi
 
 install: check-python check-rust
 	$(PYTHON) -m pip install .
@@ -47,15 +35,13 @@ build: check-python check-rust
 
 smoke:
 	$(PYTHON) -c 'import pystamps; import pystamps.kernels._stage2_native as n; print("pySTAMPS:", pystamps.__version__); print("native:", n.__file__)'
+	$(PYTHON) -m pystamps.measurement selftest
 	@command -v pystamps >/dev/null
 	pystamps --help >/dev/null
-	@echo "PASS: pySTAMPS installation smoke test"
+	@echo "PASS: pySTAMPS V2 baseline smoke test"
 
-native-release-bin: check-rust
-	cargo build --release -p pystamps-core --bin pystamps-native
-
-web: check-rust
-	cargo run -p pystamps-web
+test-v2:
+	$(PYTHON) -m pytest tests/test_measurement_v2_baseline.py
 
 clean:
 	rm -rf build dist

@@ -4,9 +4,6 @@ include Cargo.toml
 include Cargo.lock
 
 recursive-include src *.rs
-recursive-include crates Cargo.toml *.rs
-recursive-include crates LICENSE LICENSE-*
-
 recursive-include pystamps/data *.json
 recursive-include pystamps/data *.yaml
 recursive-include pystamps/data *.yml

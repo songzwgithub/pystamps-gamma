@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from pystamps.pipeline.stage8_sbas_krig import (
+from pystamps.corrections.atmosphere.kriging_workflow import (
     _empirical_variogram_from_pairs,
     _fit_exp_variogram,
     _official_time_design,

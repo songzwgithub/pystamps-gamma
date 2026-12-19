@@ -18,7 +18,7 @@ from pystamps.io.mat import (
     read_mat,
     read_mat_variables,
 )
-from pystamps.pipeline.stage6_sbas import (
+from pystamps.phase.sbas import (
     _stage6_reference_indices,
 )
 

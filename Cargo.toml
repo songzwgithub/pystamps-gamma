@@ -5,14 +5,7 @@ edition = "2021"
 publish = false
 
 [workspace]
-members = [
-    ".",
-    "crates/pystamps-core",
-    "crates/pystamps-mat",
-    "crates/pystamps-parity",
-    "crates/pystamps-stages",
-    "crates/pystamps-web",
-]
+members = ["."]
 resolver = "2"
 
 [lib]
@@ -29,6 +22,3 @@ rayon = "1.10"
 codegen-units = 1
 lto = "thin"
 opt-level = 3
-
-[patch.crates-io]
-rust-hdf5 = { path = "crates/rust-hdf5" }
