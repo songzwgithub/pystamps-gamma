@@ -78,7 +78,7 @@ def test_enl_and_adaptive_shp_and_multiscale_pairs():
     rng_h0 = np.random.default_rng(314)
     z_h0 = (rng_h0.normal(size=(T, 21, 21)) + 1j * rng_h0.normal(size=(T, 21, 21))) / np.sqrt(2.0)
     shp_h0 = adaptive_shp_support(
-        z_h0, np.array([[10, 10]]), dates, half=(9, 9), alpha_strict=0.05, alpha_relaxed=0.10, seasonal_aware=True, seasonal_mode="joint", min_looks=10
+        z_h0, np.array([[10, 10]]), dates, half=(9, 9), alpha_strict=0.05, alpha_relaxed=0.01, seasonal_aware=True, seasonal_mode="joint", min_looks=10
     )
     # Under H0 with alpha=0.05, roughly 95% of 360 neighbors should be kept (~342)
     assert 290 <= int(shp_h0["looks"][0]) <= 360, f"unexpected H0 looks={shp_h0['looks'][0]}"

@@ -208,8 +208,8 @@ def adaptive_shp_support(
     dates: np.ndarray | None = None,
     *,
     half: tuple[int, int] = (7, 14),
-    alpha_strict: float = 0.001,
-    alpha_relaxed: float = 0.02,
+    alpha_strict: float = 0.02,
+    alpha_relaxed: float = 0.001,
     min_looks: int = 20,
     temporal_neff_factor: float = 1.0,
     seasonal_aware: bool = True,
@@ -222,7 +222,7 @@ def adaptive_shp_support(
     1. Scales GLRT degrees by effective independent epochs n_eff = T * temporal_neff_factor.
     2. When dates are provided and seasonal_aware=True, evaluates intensity homogeneity
        across meteorological seasons (DJF/MAM/JJA/SON):
-         - seasonal_mode="joint" (default): exact joint multi-season GLRT
+         - seasonal_mode="joint" (default): asymptotic joint multi-season GLRT
            G_joint = sum_s G_s ~ chi2(S), accumulating evidence across all S seasons
            without Bonferroni power loss.
          - seasonal_mode="max": conservative Bonferroni-adjusted max(G_all, max_s G_s).
@@ -235,7 +235,7 @@ def adaptive_shp_support(
     require(p.ndim == 2 and p.shape[1] == 2 and p.dtype.kind in "iu", "integer (N, 2) points required")
     require(seasonal_mode in ("joint", "max"), "seasonal_mode must be 'joint' or 'max'")
     hy, hx = int(half[0]), int(half[1])
-    require(hy >= 1 and hx >= 1 and 0.0 < alpha_strict <= alpha_relaxed < 1.0, "invalid SHP parameters")
+    require(hy >= 1 and hx >= 1 and 0.0 < alpha_relaxed <= alpha_strict < 1.0, "invalid SHP parameters")
     require(0.0 < temporal_neff_factor <= 1.0 and min_looks >= 2, "invalid n_eff/min_looks")
     T, H, W = z.shape
     require(np.all(p >= np.array([hy, hx])) and np.all(p + np.array([hy, hx]) < np.array([H, W])), "missing halo")
@@ -276,7 +276,7 @@ def adaptive_shp_support(
             season_good &= gd_s
         n_tests = len(season_groups)
         if seasonal_mode == "joint":
-            # Exact joint multi-season GLRT: sum of independent chi2(1) terms -> chi2(S)
+            # Asymptotic joint GLRT under independent seasonal samples
             combined = np.sum(np.stack(season_stats, axis=0), axis=0)
             thr_strict = float(chi2.ppf(1.0 - alpha_strict, df=n_tests))
             thr_relax = float(chi2.ppf(1.0 - alpha_relaxed, df=n_tests))
