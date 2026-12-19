@@ -139,13 +139,14 @@ def debias_coherence_sq(coh_mag: np.ndarray, enl: np.ndarray | float) -> np.ndar
 # ------------------------------------------------------------------
 # 2. Effective number of looks (ENL) & seasonal-aware adaptive SHP
 # ------------------------------------------------------------------
-def estimate_enl_from_samples(complex_samples: np.ndarray, *, robust: bool = True) -> dict[str, float]:
+def estimate_enl_from_samples(complex_samples: np.ndarray, *, robust: bool = True) -> dict[str, Any]:
     """Estimate ENL from homogeneous single-look complex samples (looks, epochs).
 
     For pure circular Gaussian speckle, intensity I = |z|^2 is exponential
     with E[I]^2 / Var(I) = 1 per independent look. Across spatial looks,
-    Kish/Bretherton effective degrees of freedom corrected for finite temporal
-    sample size T quantifies redundancy across correlated or duplicated looks.
+    Kish effective degrees of freedom from signed intensity correlations
+    quantifies redundancy. This is an uncalibrated proxy; temporal dependence
+    and nonstationary intensity can bias it.
     """
     z = np.asarray(complex_samples, dtype=np.complex128)
     require(z.ndim == 2 and z.shape[0] >= 4 and z.shape[1] >= 1, "expected (looks, epochs) with >=4 looks")
@@ -157,24 +158,21 @@ def estimate_enl_from_samples(complex_samples: np.ndarray, *, robust: bool = Tru
     mu = np.mean(intens, axis=0)
     var = np.var(intens, axis=0, ddof=1)
     ratio = np.divide(mu * mu, var, out=np.full_like(mu, np.nan), where=var > 0)
-    if z.shape[1] >= 6:
-        x = intens - np.mean(intens, axis=1, keepdims=True)
-        norms = np.linalg.norm(x, axis=1)
-        ok = norms > 0
-        if int(ok.sum()) >= 4:
-            xn = x[ok] / norms[ok, None]
-            t_len = z.shape[1]
-            m = xn.shape[0]
-            r2 = np.abs(xn @ xn.T) ** 2
-            off_sum = float(np.sum(r2) - m)
-            off_mean = off_sum / max(m * (m - 1), 1)
-            baseline = 1.0 / max(t_len - 1, 1)
-            excess = max(off_mean - baseline, 0.0)
-            enl_eff = float(m / (1.0 + (m - 1) * excess))
-        else:
-            enl_eff = float(n_looks)
+    # Intensity correlation already equals squared complex correlation
+    # under circular Gaussian speckle. Do not square it again.
+    x = intens - np.mean(intens, axis=1, keepdims=True)
+    norms = np.linalg.norm(x, axis=1)
+    if z.shape[1] >= 6 and np.all(norms > 0):
+        xn = x / norms[:, None]
+        # Sum the Gram matrix without allocating a looks-by-looks array.
+        summed = np.sum(xn, axis=0)
+        off_mean = (float(summed @ summed) - n_looks) / (n_looks * (n_looks - 1))
+        enl_eff = n_looks / (1.0 + (n_looks - 1) * np.clip(off_mean, 0.0, 1.0))
+        enl_status = "intensity_correlation_proxy"
     else:
-        enl_eff = float(n_looks)
+        # No evidence for independent looks when temporal support is inadequate.
+        enl_eff = 1.0
+        enl_status = "insufficient_temporal_information"
     finite_r = ratio[np.isfinite(ratio)]
     speckle_cv_inv2 = (
         float(np.median(finite_r) if (robust and finite_r.size) else np.mean(finite_r))
@@ -185,6 +183,7 @@ def estimate_enl_from_samples(complex_samples: np.ndarray, *, robust: bool = Tru
         "nominal_looks": float(n_looks),
         "enl_effective": float(np.clip(enl_eff, 1.0, float(n_looks))),
         "enl_ratio": float(np.clip(enl_eff / n_looks, 0.0, 1.0)),
+        "enl_status": enl_status,
         "speckle_mean2_over_var": speckle_cv_inv2,
     }
 
