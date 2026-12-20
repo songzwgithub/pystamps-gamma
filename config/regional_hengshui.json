@@ -1,0 +1,16 @@
+{
+  "crs": "EPSG:32650",
+  "bounds_m": [365000, 4145000, 395000, 4215000],
+  "stations_lonlat": {"HS01": [115.549, 37.997], "HS02": [115.735, 37.494]},
+  "date_start": "20180103", "date_end": "20201230",
+  "height_envelope_m": [-20, 100],
+  "native": {
+    "rslc_dir": "/mnt/g/hengshui-gamma/sbas/rslc",
+    "dem": "/home/s/software/pystamps-v2-validation/20210111_fullres.hgt",
+    "reference": "20210111", "expected_dates": 84,
+    "dem_looks_yx": [1, 1], "tile": [320, 128], "max_tiles": 1,
+    "device": "cpu", "batch": 32, "cell_m": 50, "radius_m": 200,
+    "max_arcs": 650000
+  },
+  "workers": 8
+}
